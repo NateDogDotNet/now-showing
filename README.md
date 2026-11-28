@@ -197,6 +197,14 @@ sudo loginctl enable-linger "$USER"
 
 To set the Pi up without a keyboard, copy `config.example.json` to `config.json`, fill it in, and the app loads it on first run. Read [config.json](#configjson) before you do.
 
+Hide the mouse pointer on an X session with `unclutter`. On Debian and Raspberry Pi OS the package is `unclutter-xfixes` (`sudo apt install unclutter-xfixes`). Start it from the X session script, before the browser:
+
+```bash
+unclutter --timeout 4 --jitter 2 --ignore-scrolling --start-hidden &
+```
+
+The app hides the pointer too (Settings > **Hide mouse cursor when idle**), but treat `unclutter` as the main layer. See [The pointer](#the-pointer).
+
 Then set up the browser as described under [Kiosk](#kiosk), turn off the OS's screen blanking and read [Hardening for 24/7 displays](#hardening-for-247-displays).
 
 ---
@@ -338,6 +346,12 @@ echo '{ "DeveloperToolsAvailability": 2 }' | sudo tee /etc/chromium/policies/man
 ```
 
 The policy name is documented by Chromium. The directory differs between builds (verify), and you can check what Chromium really loaded at `chrome://policy`.
+
+### The pointer
+
+With **Hide mouse cursor when idle** on, the app hides the mouse pointer 3.5 seconds after the last mouse activity (a move, a click or a wheel turn), also while the pointer rests on a control button. The next such activity brings it back. The controls stay up while the mouse rests on them.
+
+That is the second layer. The first is `unclutter` on the kiosk's X session (see [Raspberry Pi setup](#raspberry-pi-setup)): `unclutter --timeout 4 --jitter 2 --ignore-scrolling --start-hidden`. A page cannot hide the pointer in every case. A browser window without focus, as in an X session with no window manager, keeps the pointer drawn until the next pointer event, whatever the page says. Without a window manager the kiosk window has no focus until something clicks it, so keep `unclutter` running there.
 
 ### Kiosk mode
 

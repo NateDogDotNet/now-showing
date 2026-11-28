@@ -30,6 +30,8 @@ html, body {
 }
 
 body.idle.hide-cursor, body.idle.hide-cursor * { cursor: none !important; }
+/* D236: also when the pointer has not moved for 3.5 s, whatever holds the controls (js/main.js, STILL_MS). */
+body.still.hide-cursor, body.still.hide-cursor * { cursor: none !important; }
 
 [hidden] { display: none !important; }
 
@@ -791,9 +793,13 @@ body.positioning #app { touch-action: none; user-select: none; -webkit-user-sele
 body.positioning.dragging #app { cursor: grabbing; }
 /* The idle rule (body.idle.hide-cursor *) hides the cursor on every descendant, the poster included: beat it on all of them. */
 body.positioning.idle.hide-cursor #app,
-body.positioning.idle.hide-cursor #app * { cursor: grab !important; }
+body.positioning.idle.hide-cursor #app *,
+body.positioning.still.hide-cursor #app,
+body.positioning.still.hide-cursor #app * { cursor: grab !important; }
 body.positioning.dragging.idle.hide-cursor #app,
-body.positioning.dragging.idle.hide-cursor #app * { cursor: grabbing !important; }
+body.positioning.dragging.idle.hide-cursor #app *,
+body.positioning.dragging.still.hide-cursor #app,
+body.positioning.dragging.still.hide-cursor #app * { cursor: grabbing !important; }
 
 /* A small keypad dialog, centred in the viewer's frame; like every dialog it carries its own rotation (D2). */
 .pin-sheet {

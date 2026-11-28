@@ -1276,6 +1276,22 @@ document.addEventListener(
   { capture: true, passive: true },
 );
 
+// D236: with hideCursor on, the pointer hides STILL_MS after the last pointer activity (a move, a press, a wheel turn), whatever holds the controls (a mouse
+// resting on them holds them, so `idle` never comes there). The class `still` only records that time has passed; css/app.css
+// applies `cursor: none` to it only with `hide-cursor`, so hideCursor off (or switched off mid-stillness) shows the pointer at
+// once. Only mouse or pen activity counts: a touch has no pointer to hide, and a key press is not pointer activity. The one
+// listener and the one timer are module level, so applySettings adds nothing and no timer outlives the next move.
+const STILL_MS = 3500;
+let stillTimer;
+const onPointerActivity = (e) => {
+  if (e.pointerType === 'touch') return;
+  document.body.classList.remove('still');
+  clearTimeout(stillTimer);
+  stillTimer = setTimeout(() => document.body.classList.add('still'), STILL_MS);
+};
+// D237: a button press or a wheel turn is mouse activity too, and shows a hidden pointer at once, as a move does.
+['pointermove', 'pointerdown', 'wheel'].forEach((ev) => document.addEventListener(ev, onPointerActivity, { capture: true, passive: true }));
+
 /** Pointer or key activity shows the controls for a moment. Kiosk mode ignores it: see revealControls(). */
 function wake() {
   if (state.settings.kioskMode) return;
