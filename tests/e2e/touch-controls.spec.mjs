@@ -1018,7 +1018,9 @@ touchCase('D100 after the hold times out with focus still on a button, the first
 
 touchCase('D100 at rotation 90 with rotateUi the arrows follow the screen', { settings: seed({ rotation: 90, rotateUi: true }), clock: CLK }, async ({ page, app }) => {
   await idleDisplay(page, app);
+  await animationsDone(page); // the controls rotate into place over 250 ms; arrows pressed meanwhile can skip a button
   await page.keyboard.press('ArrowRight'); // reveal + focus
+  await animationsDone(page);
   const boxes = await controlBoxes(page);
   const xs = boxes.map((b) => b.x);
   const ys = boxes.map((b) => b.y);
@@ -1121,9 +1123,192 @@ touchCase('D96 a touch, then a mouse resting on the controls holds them; parked 
   check('D96 touch then mouse: a mouse on the controls holds them, on the stage they hide');
 });
 
+// ---------------------------------------------------------------- D236: the idle pointer
+// With hideCursor on, the pointer hides 3.5 s after the last mouse or pen MOVE, whatever holds the controls, and a move
+// brings it back at once. The fake clock drives the 3.5 s; every state is read, none is slept for.
+const CLK_CUR = { time: '2026-01-05T12:00:00' };
+const cursorOf = (page, selector) => page.$eval(selector, (el) => getComputedStyle(el).cursor);
+const BUTTON = '#controls [data-action="pause"]';
+const POSTER = '.poster-layer.active';
+/** The page is up and its controls have hidden; a mouse move then rests on the pause button with the controls shown. */
+async function restOnButton(page, app) {
+  await page.goto(app.url);
+  await posterShown(page);
+  await page.clock.runFor(10_000);
+  await waitIdle(page);
+  await page.mouse.move(600, 300);
+  await until(() => controlsVisible(page), 'a mouse move to show the controls');
+  await animationsDone(page);
+  const { x, y } = await centreOf(page, BUTTON);
+  // page.clock.install lets time run on its own: freeze it before the last move so the reads after it are exact.
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+  await page.mouse.move(x, y, { steps: 4 });
+  assert.equal(await page.evaluate(() => document.getElementById('controls').matches(':hover')), true, 'the mouse is on the controls');
+  return { x, y };
+}
+
+touchCase('D236 a mouse resting on a control: the controls stay, the pointer hides after 3.5 s, and a move brings it back', { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+  const { x, y } = await restOnButton(page, app);
+  assert.equal(await cursorOf(page, BUTTON), 'pointer', 'a moving mouse shows the hand on a button');
+  // The hold re-shows the controls in the same tick that anything hides them, so watch every class change, not just the end state.
+  await page.evaluate(() => {
+    window.__hidden = false;
+    new MutationObserver(() => {
+      if (!document.getElementById('controls').classList.contains('visible')) window.__hidden = true;
+    }).observe(document.getElementById('controls'), { attributes: true, attributeFilter: ['class', 'inert'] });
+  });
+  await page.clock.runFor(3_400);
+  assert.notEqual(await cursorOf(page, BUTTON), 'none', 'not hidden at 3.4 s');
+  await page.clock.runFor(200);
+  assert.equal(await cursorOf(page, BUTTON), 'none', 'hidden on the button at 3.6 s');
+  assert.equal(await cursorOf(page, POSTER), 'none', 'hidden on the poster at 3.6 s');
+  assert.equal(await controlsVisible(page), true, 'the controls are still held by the resting mouse');
+  await page.clock.runFor(20_000);
+  assert.equal(await cursorOf(page, BUTTON), 'none', 'still hidden 20 s on');
+  assert.equal(await controlsVisible(page), true, 'and the controls are still held');
+  assert.equal(await page.evaluate(() => window.__hidden), false, 'the controls were never hidden, not even for a moment');
+  await page.mouse.move(x + 1, y + 1);
+  assert.equal(await cursorOf(page, BUTTON), 'pointer', 'the next move brings the hand back at once');
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), false, 'still is cleared');
+  await page.clock.runFor(3_600);
+  assert.equal(await cursorOf(page, BUTTON), 'none', 'and it hides again 3.6 s after that move');
+  check('D236 hides 3.5 s after the last move over a control, returns at the next move, controls held');
+});
+
+touchCase('D236 hideCursor off: the pointer is never none; switching it on or off mid-stillness takes effect at once', { settings: seed({ hideCursor: false }), clock: CLK_CUR }, async ({ page, app }) => {
+  await restOnButton(page, app);
+  await page.clock.runFor(10_000);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), true, 'the page still tracks stillness');
+  assert.equal(await cursorOf(page, BUTTON), 'pointer', 'hideCursor off: the hand stays on the button');
+  assert.notEqual(await cursorOf(page, POSTER), 'none', 'and the poster never goes none');
+  // The line applySettings runs: body.hide-cursor follows the setting. On, then off, in the middle of stillness.
+  await page.evaluate(() => document.body.classList.add('hide-cursor'));
+  assert.equal(await cursorOf(page, BUTTON), 'none', 'on mid-stillness: hidden at once');
+  await page.evaluate(() => document.body.classList.remove('hide-cursor'));
+  assert.equal(await cursorOf(page, BUTTON), 'pointer', 'off mid-stillness: shown at once');
+  check('D236 hideCursor off never hides; the switch takes effect at once');
+});
+
+touchCase('D236 a key press is not a pointer move, and keyboard focus in the controls does not hide a moving pointer', { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+  await page.goto(app.url);
+  await posterShown(page);
+  await page.clock.runFor(10_000);
+  await waitIdle(page);
+  await page.keyboard.press('Tab'); // keyboard use: focus lands in the controls
+  assert.equal(await page.evaluate(() => document.getElementById('controls').matches(':focus-within')), true, 'focus is in the controls');
+  // A moving pointer: 8 s in 2 s steps, each preceded by a move. It never hides, whatever focus holds the controls.
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.move(500 + i * 20, 300);
+    await page.clock.runFor(2_000);
+    assert.notEqual(await cursorOf(page, POSTER), 'none', `step ${i}: a moving pointer is shown`);
+  }
+  // A key press does not delay the hiding ...
+  await page.mouse.move(700, 300);
+  await page.clock.runFor(2_000);
+  await page.keyboard.press('Shift');
+  await page.clock.runFor(1_600);
+  assert.equal(await cursorOf(page, POSTER), 'none', '3.6 s after the move: hidden although a key came in between');
+  // ... and does not bring the pointer back.
+  await page.keyboard.press('Shift');
+  await page.keyboard.press('Shift');
+  assert.equal(await cursorOf(page, POSTER), 'none', 'a key press leaves a hidden pointer hidden');
+  check('D236 keys neither delay nor undo the hiding; keyboard focus does not hide a moving pointer');
+});
+
+// Stillness only hides the pointer: it must not set `idle` (that would hide the status pill while the controls show).
+// The key press 2 s in puts wake()'s idle timer out of step with the stillness timer, so a stillness that set `idle` shows.
+touchCase('D236 stillness leaves idle alone: the controls and the status pill stay while the pointer hides', { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+  await restOnButton(page, app);
+  await page.clock.runFor(2_000);
+  await page.keyboard.press('Shift');
+  await page.clock.runFor(1_600);
+  const s = await page.evaluate(() => ({
+    still: document.body.classList.contains('still'),
+    idle: document.body.classList.contains('idle'),
+    pill: getComputedStyle(document.getElementById('status')).visibility,
+  }));
+  assert.equal(s.still, true, 'stillness is set 3.6 s after the move');
+  assert.equal(s.idle, false, 'stillness does not set idle while the controls show');
+  assert.equal(await controlsVisible(page), true, 'the controls are shown');
+  assert.equal(s.pill, 'visible', 'the status pill is visible');
+  check('D236 stillness leaves idle alone; controls and status pill stay');
+});
+
+touchCase('D236 a touch sets no stillness and a later mouse move still works', { hasTouch: true, settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+  await page.goto(app.url);
+  await posterShown(page);
+  await page.clock.runFor(10_000);
+  await waitIdle(page);
+  await page.touchscreen.tap(600, 300);
+  // A finger drag fires pointermove with pointerType 'touch'; Playwright cannot drag, so send the event itself.
+  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', bubbles: true, clientX: 50, clientY: 50 })));
+  await page.clock.runFor(10_000);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), false, 'a touch leaves no stillness');
+  await page.mouse.move(500, 300);
+  await page.mouse.move(520, 300);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('idle')), false, 'the mouse woke the page');
+  assert.notEqual(await cursorOf(page, POSTER), 'none', 'the mouse is shown');
+  await page.clock.runFor(3_600);
+  assert.equal(await cursorOf(page, POSTER), 'none', 'and it hides 3.6 s after its own last move');
+  check('D236 touch leaves no stillness; the mouse after it hides and shows as usual');
+});
+
+for (const dragging of [false, true]) {
+  touchCase(`D236 position mode keeps ${dragging ? 'grabbing' : 'grab'} when the pointer is still`, { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+    await restOnButton(page, app);
+    await page.clock.runFor(3_600);
+    assert.equal(await page.evaluate(() => document.body.classList.contains('still')), true, 'the pointer is still');
+    // Take `idle` away so only the stillness rule is in play, then enter position mode's classes (as position.spec 1d does).
+    await page.evaluate((d) => {
+      document.body.classList.remove('idle');
+      document.body.classList.add('positioning');
+      if (d) document.body.classList.add('dragging');
+    }, dragging);
+    const want = dragging ? 'grabbing' : 'grab';
+    for (const sel of ['#app', POSTER]) assert.equal(await cursorOf(page, sel), want, `${sel} keeps ${want}`);
+    check(`D236 position mode: ${want} while still`);
+  });
+}
+
+// D237: a press or a wheel turn is mouse activity too; a pen move counts like a mouse move; a touch does not.
+for (const kind of ['click', 'wheel']) {
+  touchCase(`D236 a ${kind} without a move brings the hidden pointer back and it hides again 3.5 s later`, { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+    await restOnButton(page, app);
+    await page.clock.runFor(3_600);
+    assert.equal(await cursorOf(page, BUTTON), 'none', 'hidden by stillness');
+    if (kind === 'click') {
+      await page.mouse.down();
+      await page.mouse.up();
+    } else {
+      await page.mouse.wheel(0, 40);
+    }
+    // A wheel event is delivered after mouse.wheel returns: wait on the state, not on time.
+    await until(async () => !(await page.evaluate(() => document.body.classList.contains('still'))), `${kind} to clear stillness`);
+    assert.notEqual(await cursorOf(page, BUTTON), 'none', `${kind}: the pointer is back at once`);
+    await page.clock.runFor(3_400);
+    assert.notEqual(await cursorOf(page, BUTTON), 'none', `${kind}: not hidden 3.4 s after it`);
+    await page.clock.runFor(200);
+    assert.equal(await cursorOf(page, BUTTON), 'none', `${kind}: hidden again 3.6 s after it`);
+    check(`D237 a ${kind} shows the pointer and restarts the 3.5 s`);
+  });
+}
+
+touchCase('D236 a pen move clears and re-arms stillness like a mouse move', { settings: seed({ hideCursor: true }), clock: CLK_CUR }, async ({ page, app }) => {
+  await restOnButton(page, app);
+  await page.clock.runFor(3_600);
+  assert.equal(await cursorOf(page, BUTTON), 'none', 'hidden by stillness');
+  await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'pen', bubbles: true, clientX: 60, clientY: 60 })));
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), false, 'a pen move clears stillness');
+  await page.clock.runFor(3_400);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), false, 'and it is not still 3.4 s after');
+  await page.clock.runFor(200);
+  assert.equal(await page.evaluate(() => document.body.classList.contains('still')), true, 'but is 3.6 s after: the pen move re-armed the timer');
+  check('D237 a pen move counts like a mouse move');
+});
+
 // ---------------------------------------------------------------- run
 
-const WORKERS = Number(process.env.E2E_TOUCH_WORKERS || 3);
+const WORKERS = Number(process.env.E2E_TOUCH_WORKERS || 6);
 const only = process.env.E2E_TOUCH_ONLY ? new RegExp(process.env.E2E_TOUCH_ONLY) : null;
 const selected = only ? cases.filter((c) => only.test(c.name)) : cases;
 const failures = [];

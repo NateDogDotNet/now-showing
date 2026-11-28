@@ -2,7 +2,7 @@
 // Plex traffic is never intercepted — posters are cached by the page itself (poster-cache.js).
 //
 // Bump VERSION whenever any file in SHELL changes so clients pick up the update.
-const VERSION = '2.5.1';
+const VERSION = '2.5.2';
 const SHELL_CACHE = `shell-${VERSION}`;
 
 const SHELL = [
@@ -15,6 +15,7 @@ const SHELL = [
   'js/backoff.js',
   'js/brightness.js',
   'js/brightness-timer.js',
+  'js/crop.js',
   'js/display.js',
   'js/duration.js',
   'js/engine.js',

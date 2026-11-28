@@ -4,6 +4,7 @@ import { createArtwork, logosIn } from './artwork.js';
 import { createBackoff } from './backoff.js';
 import { createBrightnessTimer } from './brightness-timer.js';
 import { createDisplay } from './display.js';
+import { GAP_BACKDROP_REQUEST } from './fill.js';
 import { createEngine } from './engine.js';
 import { createHelper } from './helper.js';
 import { cornerZone, createHold, HOLD_MS, inZone, REVEAL_MS, shouldResetPin } from './kiosk.js';
@@ -27,7 +28,7 @@ import { createSleepControl, playbackMatters } from './sleep-control.js';
 import { createTvPower, DIAG_TEMP_MS } from './tv-power.js';
 import { actionButton, clientId as getClientId, createLog, formatDuration, safeStorage, sleep, toast } from './util.js';
 
-export const VERSION = '2.5.1';
+export const VERSION = '2.5.2';
 
 const carriedPlayback = takeCarriedPlayback();
 
@@ -186,6 +187,7 @@ function blockPoster() {
     img.alt = '';
   });
   display.currentPoster = null;
+  display.dropBackdrop(); // the gap fill's backdrop art goes with the poster it belongs to
   display.setTitle(null);
   display.setNowPlaying(null);
   syncPlayNow();
@@ -275,6 +277,23 @@ async function fetchLogo(poster) {
   const got = poster?.source === 'cache' ? await artwork.cachedLogo(poster).catch(() => null) : await artwork.logo(poster).catch(() => null);
   return got?.blob ?? null;
 }
+
+/**
+ * The backdrop art of the poster on screen for the Backdrop art gap fill (R-FILL-3, D232): asked of the poster's own server through its `imageUrl`, a small
+ * image (never the full-size art), and handed to the display, which drops it if its poster is no longer the one on screen. It never throws and never
+ * names the address (it carries the token): a failure leaves the blurred poster and is logged without it. It is not stored in the offline cache.
+ */
+async function fetchBackdrop(poster) {
+  try {
+    const url = client.imageUrl(poster.backdrop, { width: GAP_BACKDROP_REQUEST, height: Math.round((GAP_BACKDROP_REQUEST * 9) / 16), backdrop: true });
+    const res = await fetch(url, { signal: AbortSignal.timeout?.(20000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await display.setBackdrop(poster, await res.blob());
+  } catch {
+    log.warn(`Could not load the backdrop art of "${poster.title}"; showing the blurred poster.`); // never the error: a message may carry the address, which carries the token
+  }
+}
+display.onBackdropWanted(fetchBackdrop);
 
 async function fetchImage(poster, { skipCache = false } = {}) {
   const size = requestSize(display.posterSize(), window.devicePixelRatio || 1);
@@ -1256,6 +1275,22 @@ document.addEventListener(
   },
   { capture: true, passive: true },
 );
+
+// D236: with hideCursor on, the pointer hides STILL_MS after the last pointer activity (a move, a press, a wheel turn), whatever holds the controls (a mouse
+// resting on them holds them, so `idle` never comes there). The class `still` only records that time has passed; css/app.css
+// applies `cursor: none` to it only with `hide-cursor`, so hideCursor off (or switched off mid-stillness) shows the pointer at
+// once. Only mouse or pen activity counts: a touch has no pointer to hide, and a key press is not pointer activity. The one
+// listener and the one timer are module level, so applySettings adds nothing and no timer outlives the next move.
+const STILL_MS = 3500;
+let stillTimer;
+const onPointerActivity = (e) => {
+  if (e.pointerType === 'touch') return;
+  document.body.classList.remove('still');
+  clearTimeout(stillTimer);
+  stillTimer = setTimeout(() => document.body.classList.add('still'), STILL_MS);
+};
+// D237: a button press or a wheel turn is mouse activity too, and shows a hidden pointer at once, as a move does.
+['pointermove', 'pointerdown', 'wheel'].forEach((ev) => document.addEventListener(ev, onPointerActivity, { capture: true, passive: true }));
 
 /** Pointer or key activity shows the controls for a moment. Kiosk mode ignores it: see revealControls(). */
 function wake() {

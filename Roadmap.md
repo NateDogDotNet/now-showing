@@ -54,7 +54,7 @@ Three 2.2 features and the upgrade notice are built and tested. The version (2.2
 
 - **Drag and nudge positioning (D86)**: Settings > Frame & layout > **Position poster** sets the modal sheet aside for a small non-modal bar. Drag the poster with a mouse or a finger, or nudge it with the arrow keys (0.1 % of the stage per press, Shift for ten times that; Shift applies to the arrows only). `+`, `=`, `-` and `_` (and the numpad keys) change the size by 1 within 50 to 150. **Done** or Esc returns to the sheet with the new values; **Cancel** still reverts. The global keyboard shortcuts are off while positioning. The bar keeps off the poster and the frame wherever a clear spot exists (bottom, else the wider side margin, else the top, measured over the whole pixel-shift orbit); where nothing clears, as on a near-square screen, it is a see-through strip at the bottom with only Done taking clicks or taps; the keys still work. The offset sliders now span -100 to 100. Position poster is disabled, with the reason shown as text, whenever the empty card shows (the sign-in card or an error card), because there is no poster to place.
 - **Landscape fill (D85)**: Settings > Frame & layout > **Landscape fill** uses the empty sides of a landscape screen for a dimmed poster backdrop or an info panel. It is off by default (`fillMode` is `none`). The backdrop is a tiny canvas (48 px wide, 64 px at most) scaled up by CSS, not a CSS blur filter, and its opacity is capped at 0.25 so it lights little of an OLED. The info panel shows the title, rating, runtime and year, and a synopsis cut to 300 characters plus an ellipsis; an episode shows its own synopsis (D84). The panel uses the right side only, and it is hidden when its box is narrower than 8 em of the title size, so 4:3 and 5:4 screens get the backdrop and no panel in info mode. The backdrop cross-fades with the poster; the text switches at once.
-- **Gap fill (D89)**: Settings > Frame & layout > **Gap fill** (Off, Dimmed blurred poster, Colour matte) fills the bands the poster leaves inside the frame window, as at "Fit inside window" or at a size below 100 %. In 2.2.0 the blurred copy was a tiny canvas lined up with the poster (same centre and aspect, scaled up from its centre to cover the window); 2.2.1 replaced that placement (see "Done in 2.2.1"); the matte is one flat colour, the average of the poster's outer 2 %. Both are capped at 0.25 brightness, like the landscape backdrop, and both cross-fade with the poster. A gap under 4 px on its own is closed by growing or cropping the poster a few pixels, not filled. It is off by default (`gapFill` is `none`), and nothing of a blocked poster shows (D37). Not in scope: backdrop art, smart crop and better-fitting artwork, which stay planned.
+- **Gap fill (D89)**: Settings > Frame & layout > **Gap fill** (Off, Dimmed blurred poster, Colour matte; 2.5.2 added Backdrop art and Smart crop) fills the bands the poster leaves inside the frame window, as at "Fit inside window" or at a size below 100 %. In 2.2.0 the blurred copy was a tiny canvas lined up with the poster (same centre and aspect, scaled up from its centre to cover the window); 2.2.1 replaced that placement (see "Done in 2.2.1"); the matte is one flat colour, the average of the poster's outer 2 %. Both are capped at 0.25 brightness, like the landscape backdrop, and both cross-fade with the poster. A gap under 4 px on its own is closed by growing or cropping the poster a few pixels, not filled. It is off by default (`gapFill` is `none`), and nothing of a blocked poster shows (D37). Not in scope in 2.2.0: backdrop art and smart crop (both shipped in 2.5.2) and better-fitting artwork, which stays planned.
 - **Upgrade notice (D93)**: a configured display upgraded to 2.2 shows a one-time "What's new in 2.2" toast whose **Open settings** button opens Frame & layout (R-UPG-2).
 
 ## ✅ Done in 2.2.3 (2.2.3, on `main`)
@@ -233,6 +233,17 @@ The items carried from 2.5 (D227), made on `main` on 2026-11-27 with no run, pul
 - **Browser case 57 (`clear-logo-title`)**: it waits for the English logo to be drawn again before it lets the late French reply through, so it no longer assumes the redraw wins that race (anchored r4 F1).
 - **Docs**: the five Minor drifts the 2.5 close found: the `release-2.5.0` traceability row in `docs/spec.md` no longer lists `tests/e2e/release.spec.mjs`; the validation intro names the TMDB key and the Jellyfin or Emby server of section M; README's "Errors that carry their fix" has a TMDB key row; the `poster-cache.js` layout line names the 180-day age of TMDB data; the Security notes say Diagnostics shows the TMDB key's first 4 characters only.
 
+## ✅ Done in 2.5.2 (on branch `2.5.2`)
+
+The kiosk pointer and two more Gap fill choices (run 14, D231). Version 2.5.2 is on the branch `2.5.2`, made from `main` f1b49726 on 2026-11-27: not merged, no pull request, no tag and no GitHub release (D13, D79). Built against the mock servers and the mock TMDB only. The "What's new" notice stays at 2.5.0 (D231 4).
+
+- **Gap fill "Backdrop art" (R-FILL-3; D232, D234, D235)**: the bands show the title's own background art from its server (Plex `art`, Jellyfin and Emby the first `BackdropImageTags` entry, TMDB `backdrop_path`; for an episode the series' art), dimmed to the same 25 % cap as the blur. It asks for a small image (about 256 px wide, never full size), and only while a band shows. Until it loads, for a title with no art, when it fails, and for a poster from the offline cache, the bands show the blurred poster. Art that arrives late fades in over the blur. The art is not stored in the offline cache.
+- **Gap fill "Smart crop" (R-FILL-3; D233, D238)**: the poster covers the frame window and is cut about its most detailed part, not its centre; it works at "Fit inside window" and "Fill window (crop edges)". It counts detail and colour (colour only where there is light). **It has no face or title detector**: a face or a title can still be cut off. The focus is worked out once per poster from a sample of at most 64 px; a poster that cannot be read gets the centre.
+- **The idle pointer (R-CTRL-4; D236, D237)**: found on the real kiosk (see "What was found" below). With "Hide mouse cursor when idle" on, the pointer now hides 3.5 s after the last mouse or pen activity (a move, a click or a wheel turn) whatever holds the controls, a mouse resting on them included, and comes back at the next such activity. The README names `unclutter` as the kiosk's own layer and says why.
+- **What was found (2026-11-28, `docs/validation/kiosk-cursor.md`)**: the page did hide the pointer, but Chromium does not pass that to the X pointer while its window has no focus, and an X session with no window manager gives it no focus until something clicks it. Nothing a page can run changes that. A mouse resting on the controls also held them shown, so the idle state never came: the app fixes that one.
+- **Not confirmed (verify)**: backdrop art on real Plex, Jellyfin, Emby and TMDB (section N of `docs/validation/real-server-extended.md`); Smart crop on real posters; and the owner's own look at the kiosk with `unclutter` running (D236 5).
+- **Version**: 2.5.2 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice stays at 2.5.0.
+
 ## 🧭 Suggested order
 
 Ordered by what each item needs first, not by size (D53). Each entry below also states its own place.
@@ -247,7 +258,7 @@ Ordered by what each item needs first, not by size (D53). Each entry below also 
 
 ## ⏭ Next
 
-2.2.0 to 2.5.1 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5" and "Done in 2.5.1" sections above); nothing is in progress. The next feature follows the suggested order:
+2.2.0 to 2.5.1 are on `main`, and 2.5.2 is on the branch `2.5.2` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above); nothing else is in progress. The next feature follows the suggested order:
 
 1. **3.0, Browse first mode** (see the suggested order above), or one of the 2.4.x items listed below as still ahead, whichever the owner picks.
 
@@ -256,26 +267,29 @@ Still ahead: for a later 2.4.x run (D134 1), the movie-night countdown, birthday
 - **Optional:** "Validate on a Raspberry Pi", whenever a Pi is at hand (D79), and the Jellyfin and Emby rows (sections I and J of `docs/validation/real-server-extended.md`), the multiple-servers rows (section K) and the Play now rows (section L) on real servers and players.
 - **Not decided:** whether 2.4.1, 2.4.2 or 2.4.3 is tagged or released. All three were merged to `main` (D170, D180, D198), as 2.4.0 was (D155).
 
-### Bug: the idle cursor does not hide on a real kiosk (found 2026-11-09)
-This is the first report from a real kiosk. The display `marquee` is an Orange Pi Zero 2W with DietPi (Debian 13), Chromium 156 under bare X (`startx`, no window manager), a portrait screen rotated by `xrandr`, and a 2.4 GHz wireless mouse receiver.
+### The idle cursor on a real kiosk: what is left (found 2026-11-09, diagnosed 2026-11-28)
+The first report from a real kiosk. The display `marquee` is an Orange Pi Zero 2W with DietPi (Debian 13), Chromium 156 under bare X (`startx`, no window manager), a portrait screen rotated by `xrandr`, and a 2.4 GHz wireless mouse receiver. The diagnosis is in `docs/validation/kiosk-cursor.md`; the app's part shipped in 2.5.2 (D236, D237).
 
-- **What happened:** with `hideCursor` on (the default), the mouse pointer stayed on the poster after the controls hid. The `body.idle.hide-cursor` CSS rule in `css/app.css` did not remove it.
-- **Not verified, two likely causes:**
-  - Chromium on Linux often does not redraw the cursor after a CSS `cursor` change until the next pointer event. When the mouse is still, that event never comes.
-  - The controls stay shown while the pointer rests over them (D96), so `body` may never get the `idle` class.
-- **Workaround on the device:** `unclutter-xfixes` in the X session: `unclutter --timeout 4 --jitter 2 --ignore-scrolling --start-hidden &`. The pointer hides after 4 s without movement and comes back when the mouse moves. Nathan confirmed it works.
-- **To do:**
-  1. Find the real cause on a Pi or a similar board. Open Chromium with `--remote-debugging-port`, check whether `body` gets `idle`, and check whether the cursor changes without a pointer move.
-  2. Fix the app if a fix is possible. If no browser-side fix works, document `unclutter` as a required kiosk package in "Raspberry Pi setup" and "Kiosk" in the README.
-- **Lesson:** CSS alone cannot be relied on to hide the cursor on a kiosk. The kiosk setup needs an OS-level pointer hider, and the app's CSS hiding is a second layer.
+- **What was found:** the page did hide the pointer (`idle` on `body`, computed `cursor: none`), but Chromium does not apply that to the X pointer while its window has no focus, and with no window manager the window has no focus until something clicks it. Nothing a page can run changes that. A mouse resting on the controls also held them shown, so `body` never got `idle`.
+- **What the app now does:** with `hideCursor` on, the pointer hides 3.5 s after the last mouse or pen activity whatever holds the controls, and comes back at the next one (D236 1, D237 1).
+- **What stays with the kiosk:** a window with no focus keeps the pointer drawn until an input event, so `unclutter` (`unclutter --timeout 4 --jitter 2 --ignore-scrolling --start-hidden`) is the kiosk's layer, and the README says so. A window manager in the X session, or one click at session start, would give the window focus so the app's own hiding works; both change the owner's kiosk and are the owner's choice (D236 3).
+- **To do (owner):** with `unclutter` running, look at the kiosk after a mouse move: is the pointer hidden after 6 s over the poster and over a control button? It cannot be read from the device (D236 5). The same two rows are in section N of `docs/validation/real-server-extended.md`.
 
-### Gap fill inside the frame: the deferred styles
-Still deferred from 2.2 (D88), and not part of the next steps above. The Gap fill setting ships with **Off**, **Dimmed blurred poster** and **Colour matte**. D67 specifies more choices for the same gap (when the poster does not match the frame window's shape: "Fit inside window", or a poster scaled or offset smaller than the window):
+### Gap fill inside the frame: what is left
+The Gap fill setting ships with **Off**, **Dimmed blurred poster**, **Colour matte**, **Backdrop art** and **Smart crop** (2.5.2). What D67 specified and is still open:
 
-- **Backdrop art:** the title's background art from the server.
-- **Smart crop:** fill the window by cropping, but keep the title and faces in view instead of a plain centre crop. Smart crop never crops away the title text when the poster has one, and how well face and text detection run on a Pi is (verify); otherwise the crop stays a simple centre crop.
-- **Better-fitting artwork:** pick an alternate poster closer to the window's shape. The TMDB sources and Poster art shipped in 2.5 (textless, a language, the largest), but none of them chooses by the window's shape, so this is still open.
+- **Better-fitting artwork:** pick an alternate poster closer to the window's shape. The TMDB sources and Poster art (2.5) offer textless, a language and the largest poster, but none chooses by the window's shape. TMDB posters are almost all 2:3, so there is little to gain there (D231 3); it stays open.
+- **A face and title detector for Smart crop:** Smart crop (2.5.2) cuts about detail and colour only. It does **not** keep the title or faces in view, and it never checks for a title's text. A crop that does needs a detector; how well one runs on a Pi is (verify).
 - **Constraints that carry over:** a fill is dimmer than the poster and does not light more of an OLED than the poster would; it moves with pixel shift and changes with the poster's transition.
+
+### Open items from 2.5.2 (D234 4, D235 5, D238 5)
+Found in run 14 and not changed in it.
+
+- **The fade-end fallback timer:** `js/display.js` ends a band's fade by a fallback timer (cross-fade time + 500 ms from the class change) in case the `transitionend` event is missed. On a device that stalls for over half a second, the fade-out can end early (D234 4).
+- **Fit inside, then cover, during a fade:** when a poster change starts, the outgoing poster can switch from "fit inside" to "cover" for the length of the fade (`closeGap` in `js/display.js`; D235 5). It is older than 2.5.2.
+- **Smart crop's focus rule:** the focus goes from the centre straight to an edge once the detail is uneven enough. It is fixed per poster, so nothing moves on screen; whether real posters want a gentler rule is open. The 1 % aspect tolerance is measured on the small sample, not the full image, and was not checked on real posters (D238 5).
+- **Backdrop art offline and on a Pi:** the art is not kept in the offline cache (a poster from the cache shows the blur). How smooth a real Raspberry Pi runs with Backdrop art and Smart crop is not measured.
+- **Two flaky tests:** `tests/device-helper.test.js` ("a group whose only remaining members are zombies counts as gone") fails about 1 run in 4 on a loaded host, and `tests/poster-cache.test.js` (the random selection case near line 514) failed once in about 40 runs. The causes were not looked for.
 
 ## 🔜 Ideas
 

@@ -346,3 +346,25 @@ test('blurPlan crops the tile as the screen crops the poster: all of it at conta
   const same = blurPlan({ win, shown: { left: 100, top: 100, width: 400, height: 600 }, imageAspect: 2 / 3, fit: 'cover' }).crop;
   assert.ok(near(same.width, 1) && near(same.height, 1) && near(same.x, 0) && near(same.y, 0));
 });
+
+test('blurPlan at cover crops the tile about a Smart crop focus (D233): the part of the image CSS shows at that object-position', () => {
+  const win = { left: 0, top: 0, width: 1000, height: 1000 };
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  // A 2:3 poster in a 4:3 box: the height is cut to 0.5 of it, and the focus says where.
+  const wide = { left: 100, top: 300, width: 800, height: 600 };
+  for (const [y, top] of [[0, 0], [0.25, 0.125], [0.5, 0.25], [1, 0.5], [0.75, 0.375]]) {
+    const c = blurPlan({ win, shown: wide, imageAspect: 2 / 3, fit: 'cover', focus: { x: 0.9, y } }).crop;
+    assert.ok(near(c.height, 0.5) && near(c.y, top), `focus y ${y}: the crop starts at ${top} of the height: ${JSON.stringify(c)}`);
+    assert.ok(near(c.x, 0) && near(c.width, 1), 'the axis that is not cut is whole, whatever x says');
+  }
+  // A 2:3 poster in a 1:2 box: the width is cut to 0.75, and the focus says where.
+  const tall = { left: 300, top: 100, width: 400, height: 800 };
+  for (const [x, left] of [[0, 0], [1, 0.25], [0.5, 0.125], [0.2, 0.05]]) {
+    const c = blurPlan({ win, shown: tall, imageAspect: 2 / 3, fit: 'cover', focus: { x, y: 0.9 } }).crop;
+    assert.ok(near(c.width, 0.75) && near(c.x, left), `focus x ${x}: the crop starts at ${left} of the width: ${JSON.stringify(c)}`);
+    assert.ok(near(c.y, 0) && near(c.height, 1));
+  }
+  // No focus is the centre, as before; and the focus means nothing at contain and fill.
+  assert.deepEqual(blurPlan({ win, shown: wide, imageAspect: 2 / 3, fit: 'cover' }).crop, blurPlan({ win, shown: wide, imageAspect: 2 / 3, fit: 'cover', focus: { x: 0.5, y: 0.5 } }).crop);
+  for (const fit of ['contain', 'fill']) assert.deepEqual(blurPlan({ win, shown: wide, imageAspect: 2 / 3, fit, focus: { x: 0, y: 0 } }).crop, { x: 0, y: 0, width: 1, height: 1 }, fit);
+});
