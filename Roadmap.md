@@ -233,9 +233,9 @@ The items carried from 2.5 (D227), made on `main` on 2026-11-27 with no run, pul
 - **Browser case 57 (`clear-logo-title`)**: it waits for the English logo to be drawn again before it lets the late French reply through, so it no longer assumes the redraw wins that race (anchored r4 F1).
 - **Docs**: the five Minor drifts the 2.5 close found: the `release-2.5.0` traceability row in `docs/spec.md` no longer lists `tests/e2e/release.spec.mjs`; the validation intro names the TMDB key and the Jellyfin or Emby server of section M; README's "Errors that carry their fix" has a TMDB key row; the `poster-cache.js` layout line names the 180-day age of TMDB data; the Security notes say Diagnostics shows the TMDB key's first 4 characters only.
 
-## ✅ Done in 2.5.2 (on branch `2.5.2`)
+## ✅ Done in 2.5.2 (on `main`)
 
-The kiosk pointer and two more Gap fill choices (run 14, D231). Version 2.5.2 is on the branch `2.5.2`, made from `main` f1b49726 on 2026-11-27: not merged, no pull request, no tag and no GitHub release (D13, D79). Built against the mock servers and the mock TMDB only. The "What's new" notice stays at 2.5.0 (D231 4).
+The kiosk pointer and two more Gap fill choices (run 14, D231). Version 2.5.2 is on `main`: the branch `2.5.2`, made from `main` f1b49726 on 2026-11-27, was merged on 2026-11-28 with a merge commit, with no pull request, no tag and no GitHub release (D13, D79, D240). Built against the mock servers and the mock TMDB only. The "What's new" notice stays at 2.5.0 (D231 4).
 
 - **Gap fill "Backdrop art" (R-FILL-3; D232, D234, D235)**: the bands show the title's own background art from its server (Plex `art`, Jellyfin and Emby the first `BackdropImageTags` entry, TMDB `backdrop_path`; for an episode the series' art), dimmed to the same 25 % cap as the blur. It asks for a small image (about 256 px wide, never full size), and only while a band shows. Until it loads, for a title with no art, when it fails, and for a poster from the offline cache, the bands show the blurred poster. Art that arrives late fades in over the blur. The art is not stored in the offline cache.
 - **Gap fill "Smart crop" (R-FILL-3; D233, D238)**: the poster covers the frame window and is cut about its most detailed part, not its centre; it works at "Fit inside window" and "Fill window (crop edges)". It counts detail and colour (colour only where there is light). **It has no face or title detector**: a face or a title can still be cut off. The focus is worked out once per poster from a sample of at most 64 px; a poster that cannot be read gets the centre.
@@ -258,7 +258,7 @@ Ordered by what each item needs first, not by size (D53). Each entry below also 
 
 ## ⏭ Next
 
-2.2.0 to 2.5.1 are on `main`, and 2.5.2 is on the branch `2.5.2` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above); nothing else is in progress. The next feature follows the suggested order:
+2.2.0 to 2.5.2 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above); nothing else is in progress. The next feature follows the suggested order:
 
 1. **3.0, Browse first mode** (see the suggested order above), or one of the 2.4.x items listed below as still ahead, whichever the owner picks.
 
