@@ -15,6 +15,7 @@ const SHELL = [
   'js/backoff.js',
   'js/brightness.js',
   'js/brightness-timer.js',
+  'js/crop.js',
   'js/display.js',
   'js/duration.js',
   'js/engine.js',

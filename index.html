@@ -510,9 +510,10 @@
               <option value="blur">Dimmed blurred poster</option>
               <option value="matte">Colour matte</option>
               <option value="backdrop">Backdrop art</option>
+              <option value="crop">Smart crop</option>
             </select>
           </label>
-          <p id="gap-help" class="muted small">Fills the gap in the frame’s window with a blur (“Dimmed blurred poster”), one edge colour (“Colour matte”) or the title’s dimmed art (“Backdrop art”). The blurred poster shows while the art loads, for a title with none, if it cannot load, and for a poster from the offline cache. Small gaps are closed by scaling or cropping.</p>
+          <p id="gap-help" class="muted small">Fills the gap in the frame’s window with a blur (“Dimmed blurred poster”), one edge colour (“Colour matte”), the title’s dimmed art (“Backdrop art”) or the poster itself (“Smart crop”). Smart crop fills the window by cutting the poster about its most detailed part, also at “Fit inside window”; it does not know faces or titles, and “Stretch to window” is not changed. At a size under 100 the bands that remain show the blurred poster. “Backdrop art” shows the blur while the art loads, for a title with none, if it cannot load, and for a poster from the offline cache. Small gaps are closed by scaling or cropping.</p>
           <label>Control labels
             <select name="controlLabels">
               <option value="auto">Auto</option>

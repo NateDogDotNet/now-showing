@@ -346,3 +346,32 @@ test('art-release?match= answers only the held art whose path contains the text,
   await one;
   assert.deepEqual(answered, [['four', 200], ['one', 200]]);
 });
+
+test('poster-shape: tall and wide serve 600 x 900 and 900 x 600 posters with their stripes in the first 60 percent, plain is the usual poster, and the art is untouched', async () => {
+  const withArt = (await all(1))[0];
+  const poster = async () => (await fetch(`${base}/photo/:/transcode?url=${encodeURIComponent(withArt.thumb)}&X-Plex-Token=${TOKEN}`)).text();
+  const art = async () => (await fetch(`${base}/photo/:/transcode?url=${encodeURIComponent(withArt.art)}&X-Plex-Token=${TOKEN}`)).text();
+  const plain = await poster();
+  assert.match(plain, /width="600" height="900"/);
+  try {
+    await post('/__mock/poster-shape?shape=tall');
+    const tall = await poster();
+    assert.match(tall, /width="600" height="900"/);
+    assert.match(tall, /<rect y="0" width="600" height="540" fill="url\(#s\)"\/>/, 'stripes over the first 540 of 900 rows');
+    assert.notEqual(tall, plain);
+    await post('/__mock/poster-shape?shape=wide');
+    const wide = await poster();
+    assert.match(wide, /width="900" height="600"/);
+    assert.match(wide, /<rect y="0" width="540" height="600" fill="url\(#s\)"\/>/, 'stripes over the first 540 of 900 columns');
+    assert.match(await art(), /width="1280" height="720"/, 'background art is not a poster');
+    await post('/__mock/poster-shape?shape=low');
+    const low = await poster();
+    assert.match(low, /width="600" height="900"/);
+    assert.match(low, /<rect y="360" width="600" height="540" fill="url\(#s\)"\/>/, 'stripes over the last 540 of 900 rows');
+    await post('/__mock/poster-shape?shape=bogus');
+    assert.equal(await poster(), plain, 'an unknown shape is plain');
+  } finally {
+    await post('/__mock/poster-shape?shape=plain');
+  }
+  assert.equal(await poster(), plain);
+});

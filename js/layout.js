@@ -178,9 +178,10 @@ export function closeGap({ win, box, aspect, fit = 'cover', minGap = MIN_GAP_PX 
  * (D67: a tiny canvas). `rect` is where the canvas goes, relative to the window's top-left. Null when the poster or the window
  * has no size. `crop` is the part of the image (fractions of its width and height) the tile shows: the whole of it, except at fit
  * "cover" (`fit`, with the image's `imageAspect`), where CSS crops the image to the box and so must the tile, or the rows stretched
- * into the bands would be rows the screen never shows.
+ * into the bands would be rows the screen never shows. That crop is about the centre unless a Smart crop `focus` ({ x, y }, each 0 to 1,
+ * the object-position fraction) says where it is (D233): then the tile shows the part CSS shows.
  */
-export function blurPlan({ win, shown, imageAspect = 0, fit = 'contain', baseWidth = 48, maxW = 64, maxH = 128 }) {
+export function blurPlan({ win, shown, imageAspect = 0, fit = 'contain', focus = { x: 0.5, y: 0.5 }, baseWidth = 48, maxW = 64, maxH = 128 }) {
   if (!(win.width > 0 && win.height > 0 && shown.width > 0 && shown.height > 0)) return null;
   const right = win.left + win.width;
   const bottom = win.top + win.height;
@@ -189,10 +190,10 @@ export function blurPlan({ win, shown, imageAspect = 0, fit = 'contain', baseWid
   if (fit === 'cover' && imageAspect > 0) {
     if (imageAspect > boxAspect) {
       crop.width = boxAspect / imageAspect;
-      crop.x = (1 - crop.width) / 2;
+      crop.x = (1 - crop.width) * focus.x;
     } else {
       crop.height = imageAspect / boxAspect;
-      crop.y = (1 - crop.height) / 2;
+      crop.y = (1 - crop.height) * focus.y;
     }
   }
   let unit = shown.width / baseWidth; // stage px per canvas px, before the tile is rounded to whole pixels

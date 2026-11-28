@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatRuntime } from '../js/duration.js';
-import { BACKDROP_OPACITY, BACKDROP_WIDTH, PANEL_MIN_EM, SUMMARY_MAX, backdropBox, GAP_BACKDROP_MAX, GAP_BACKDROP_REQUEST, GAP_STYLES, drawBackdrop, drawGapBackdrop, drawGapBlur, drawGapFill, edgeColour, fillState, gapFillKind, gapLayerOpen, infoBox, infoParts, infoTitleSize, isLandscape, swapBackdrop, swapGapFill, trimSummary, visibleRight, wantsBackdrop } from '../js/fill.js';
+import { cropFocus, focusFor } from '../js/crop.js';
+import { BACKDROP_OPACITY, BACKDROP_WIDTH, PANEL_MIN_EM, SUMMARY_MAX, backdropBox, GAP_BACKDROP_MAX, GAP_BACKDROP_REQUEST, GAP_STYLES, drawBackdrop, drawGapBackdrop, drawGapBlur, drawGapFill, edgeColour, fillState, gapFillKind, cropProfile, gapLayerOpen, infoBox, infoParts, infoTitleSize, isLandscape, sampleImage, swapBackdrop, swapGapFill, trimSummary, visibleRight, wantsBackdrop } from '../js/fill.js';
 import { posterBox } from '../js/layout.js';
 
 test('isLandscape is the effective aspect: 90 and 270 swap width and height', () => {
@@ -390,8 +391,8 @@ test('drawGapFill blur with a plan is drawGapBlur; without one it is the plain b
 
 // ---- the Backdrop art gap fill (R-FILL-3, D232) ----
 
-test('GAP_STYLES names the four styles and the request is a small image', () => {
-  assert.deepEqual(GAP_STYLES, ['none', 'blur', 'matte', 'backdrop']);
+test('GAP_STYLES names the five styles and the request is a small image', () => {
+  assert.deepEqual(GAP_STYLES, ['none', 'blur', 'matte', 'backdrop', 'crop']);
   assert.ok(GAP_BACKDROP_REQUEST > 0 && GAP_BACKDROP_REQUEST <= 480, 'the server is asked for at most 480 px (D232 2)');
   assert.equal(GAP_BACKDROP_MAX, 256);
 });
@@ -409,6 +410,7 @@ test('gapFillKind, the decision table: backdrop only with art, not from the cach
     ['blur is itself', { style: 'blur', poster: art, loaded: true }, 'blur'],
     ['matte is itself', { style: 'matte', poster: art, loaded: true }, 'matte'],
     ['none is none', { style: 'none', poster: art, loaded: true }, 'none'],
+    ['Smart crop leaves the blur in its bands', { style: 'crop', poster: art, loaded: true }, 'blur'],
     ['an unknown style is none', { style: 'sepia', poster: art, loaded: true }, 'none'],
   ];
   for (const [name, input, want] of table) assert.equal(gapFillKind(input), want, name);
@@ -421,7 +423,7 @@ test('wantsBackdrop: asked only for the backdrop style, with art, not from the c
   assert.equal(wantsBackdrop({ style: 'backdrop', poster: { ...art, source: 'cache' }, open: true }), false, 'a cached poster asks nothing');
   assert.equal(wantsBackdrop({ style: 'backdrop', poster: { source: 'random' }, open: true }), false, 'no art named');
   assert.equal(wantsBackdrop({ style: 'backdrop', poster: null, open: true }), false);
-  for (const style of ['blur', 'matte', 'none']) assert.equal(wantsBackdrop({ style, poster: art, open: true }), false, style);
+  for (const style of ['blur', 'matte', 'none', 'crop']) assert.equal(wantsBackdrop({ style, poster: art, open: true }), false, style);
 });
 
 test("drawGapBackdrop: the canvas has the window's aspect, never more than 256 px on its longer side, and the art is cropped about its centre (cover)", () => {
@@ -471,8 +473,70 @@ test('swapGapFill with the backdrop style draws the art when it has the window, 
   assert.equal(a.classList.contains('active') || b.classList.contains('active'), false);
 });
 
+test('gapLayerOpen shows the layer for Smart crop when it leaves a band, and not when it leaves none (D233 3)', () => {
+  assert.equal(gapLayerOpen('crop', [{ left: 0, top: 0, width: 5, height: 5 }]), true);
+  assert.equal(gapLayerOpen('crop', []), false);
+});
+
 test('gapLayerOpen shows the layer for the backdrop style too', () => {
   const band = { left: 0, top: 0, width: 10, height: 10 };
   assert.equal(gapLayerOpen('backdrop', [band]), true);
   assert.equal(gapLayerOpen('backdrop', []), false);
+});
+
+// ---- Smart crop (R-FILL-3, D233) ----
+
+// A canvas whose 2d context hands back the pixels it is given (`pixels`), or throws as a tainted one does (`taint`).
+const readableCanvas = ({ pixels, taint = false, noContext = false } = {}) => {
+  const log = { draws: [], contexts: [] };
+  const ctx = {
+    imageSmoothingEnabled: false,
+    drawImage: (...a) => log.draws.push(a),
+    getImageData: (x, y, w, h) => {
+      if (taint) throw new DOMException('tainted', 'SecurityError');
+      return { width: w, height: h, data: pixels ? pixels(w, h) : new Uint8ClampedArray(w * h * 4).fill(255) };
+    },
+  };
+  return { width: 300, height: 150, log, getContext: (kind, opts) => { log.contexts.push([kind, opts]); return noContext ? null : ctx; } };
+};
+
+test('sampleImage draws the poster at most 64 px on its longer side, keeping its aspect and never enlarging it', () => {
+  const table = [[600, 900, 43, 64], [900, 600, 64, 43], [64, 64, 64, 64], [128, 32, 64, 16], [10, 20, 10, 20], [1, 1, 1, 1], [4000, 1, 64, 1], [1, 4000, 1, 64]];
+  for (const [nw, nh, w, h] of table) {
+    const canvas = readableCanvas();
+    const got = sampleImage(canvas, { naturalWidth: nw, naturalHeight: nh });
+    assert.deepEqual([got.width, got.height, canvas.width, canvas.height], [w, h, w, h], `${nw} x ${nh}`);
+    assert.equal(got.data.length, w * h * 4);
+    assert.equal(canvas.log.draws.length, 1);
+    assert.deepEqual(canvas.log.draws[0].slice(1), [0, 0, w, h]);
+  }
+});
+
+test('sampleImage gives null, never a throw, for an image or a canvas that cannot be read', () => {
+  const img = { naturalWidth: 600, naturalHeight: 900 };
+  assert.equal(sampleImage(readableCanvas({ taint: true }), img), null, 'a cross-origin poster');
+  assert.equal(sampleImage(readableCanvas({ noContext: true }), img), null, 'no 2d context');
+  assert.equal(sampleImage(readableCanvas(), { naturalWidth: 0, naturalHeight: 0 }), null, 'not loaded');
+  assert.equal(sampleImage(readableCanvas(), null), null, 'no image');
+  const noDraw = readableCanvas();
+  noDraw.getContext = () => ({ drawImage() { throw new Error('boom'); }, getImageData() { throw new Error('boom'); } });
+  assert.equal(sampleImage(noDraw, img), null, 'a draw that fails');
+});
+
+test('cropProfile scores the sample once, and null when it cannot be read: the focus is then the centre (D233 5)', () => {
+  const img = { naturalWidth: 640, naturalHeight: 640 };
+  // 64 x 64, detail down the left 16 columns: a taller target keeps the left.
+  const pixels = (w, h) => {
+    const d = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set(x < 16 && (x + y) % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255], (y * w + x) * 4);
+    return d;
+  };
+  const canvas = readableCanvas({ pixels });
+  const profile = cropProfile(canvas, img);
+  assert.equal(canvas.log.draws.length, 1, 'one draw');
+  assert.deepEqual(cropFocus({ width: 64, height: 64, data: pixels(64, 64) }, 0.5), { x: 0, y: 0.5 });
+  assert.deepEqual(focusFor(profile, 0.5), { x: 0, y: 0.5 }, 'what cropProfile scored gives the same focus as the sample itself');
+  assert.deepEqual(focusFor(cropProfile(readableCanvas({ taint: true }), img), 0.5), { x: 0.5, y: 0.5 }, 'unreadable: the centre');
+  assert.equal(cropProfile(readableCanvas({ taint: true }), img), null, 'unreadable: null, and no throw');
+  assert.equal(cropProfile(readableCanvas({ noContext: true }), img), null);
 });

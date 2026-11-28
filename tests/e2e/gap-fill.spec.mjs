@@ -400,12 +400,19 @@ gapCase('10 the Settings control', { settings: seed() }, async ({ page, app }) =
   await page.evaluate(() => document.querySelector('[data-action="settings"]').click());
   await page.waitForSelector('#settings[open]');
   const options = await page.evaluate(() => [...document.querySelectorAll('#settings-form select[name="gapFill"] option')].map((o) => o.value));
-  assert.deepEqual(options, ['none', 'blur', 'matte', 'backdrop']);
+  assert.deepEqual(options, ['none', 'blur', 'matte', 'backdrop', 'crop']);
+  assert.equal(await page.evaluate(() => document.querySelector('select[name="gapFill"] option[value="crop"]').textContent), 'Smart crop');
   assert.equal(await page.evaluate(() => document.querySelector('select[name="gapFill"] option[value="backdrop"]').textContent), 'Backdrop art');
   assert.equal(await page.inputValue('select[name="gapFill"]'), 'none', 'off by default');
   const help = await page.evaluate(() => document.getElementById('gap-help').textContent);
   assert.match(help, /scaling or cropping/);
-  assert.ok(help.length < 330, `a short help (${help.length} characters)`);
+  assert.match(help, /“Smart crop”/, 'the help names Smart crop');
+  assert.match(help, /Smart crop fills the window by cutting the poster about its most detailed part, also at “Fit inside window”/, 'Smart crop works at Fit inside too (D238 3)');
+  assert.match(help, /does not know faces or titles/);
+  assert.match(help, /“Stretch to window” is not changed/);
+  assert.match(help, /size under 100 the bands that remain show the blurred poster/);
+  assert.match(help, /“Backdrop art” shows the blur while the art loads/, 'the blur-while-loading sentence belongs to Backdrop art');
+  assert.ok(help.length <= 640, `a help of 615 characters at the most 640 (${help.length} characters)`); // 330 until Smart crop (D233) joined the list, 400 until D238 3 (615)
   const sameFieldset = await page.evaluate(() => document.querySelector('select[name="gapFill"]').closest('fieldset') === document.querySelector('select[name="fillMode"]').closest('fieldset'));
   assert.equal(sameFieldset, true, 'beside Landscape fill, in Frame & layout');
   await page.selectOption('select[name="gapFill"]', 'blur');
@@ -417,9 +424,12 @@ gapCase('10 the Settings control', { settings: seed() }, async ({ page, app }) =
     const c = [...document.querySelectorAll('#gap-fill canvas.active')].pop();
     return Boolean(c) && c.width > 1 && c.getContext('2d').getImageData(Math.floor(c.width / 2), 2, 1, 1).data[0] > 200;
   }, null, { timeout: 10000 });
+  await page.selectOption('select[name="gapFill"]', 'crop');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.poster-layer.active')).objectFit === 'cover' && document.querySelector('.poster-layer.active').style.objectPosition !== '', null, { timeout: 5000 });
   await page.selectOption('select[name="gapFill"]', 'none');
   await page.waitForFunction(() => document.getElementById('gap-fill').hidden, null, { timeout: 5000 });
   assert.equal(await page.evaluate(() => document.querySelectorAll('#gap-fill canvas.active').length), 0, 'nothing is left drawn');
+  assert.equal(await page.evaluate(() => document.querySelector('.poster-layer.active').style.objectPosition), '', 'and no poster is aligned to a focus');
   // Save keeps it.
   await page.selectOption('select[name="gapFill"]', 'matte');
   await page.click('#settings-save');
@@ -1422,8 +1432,11 @@ gapCase('38 backdrop: a slot taken again by a quick second change shows nothing 
       const d = c.getContext('2d').getImageData(Math.floor(c.width / 2), 2, 1, 1).data;
       if (Math.abs(d[0] - top[0]) <= 8 && Math.abs(d[1] - top[1]) <= 8 && Math.abs(d[2] - top[2]) <= 8) seen.push(c.id);
     }
-    return { alt: act.alt, seen };
+    let art = 1; // the reused slot's art canvas: still fading out, so a stale picture left in it would show
+    for (let e = document.getElementById(act.id.replace('poster', 'gap-art')); e; e = e.parentElement) art *= Number(getComputedStyle(e).opacity);
+    return { alt: act.alt, seen, art };
   }, ART_TOP, { timeout: 20000 })).jsonValue();
+  assert.ok(out.art > 0.01, `at the reading the reused slot's art canvas is still opaque enough to show a stale picture (${out.art}): the case cannot pass after the old art has faded out`);
   assert.deepEqual(out.seen, [], `after the second change (${out.alt}) no gap canvas that shows anything holds title 1's art`);
   check(`backdrop, quick second change: slot reused for ${out.alt}, no art of title 1 on screen`);
 });
@@ -1594,6 +1607,173 @@ for (const gapFill of ['none', 'blur', 'matte']) {
     check(`${gapFill}: no backdrop request, no art on screen`);
   });
 }
+
+// ---------- Smart crop (R-FILL-3, D233) ----------
+// `gapFill: 'crop'` makes the poster cover the frame window, aligned to the focus crop.js finds. The mock's `tall` poster (600 x 900) and `wide` poster
+// (900 x 600) hold their stripes in the first 60 % of their longer side: marquee-glow's window is near-square, so the tall poster overflows it
+// vertically (the focus is a y near 0) and the wide one sideways (a x near 0). The default poster has its detail about the centre.
+
+const cropSettings = (extra = {}) => seed({ gapFill: 'crop', ...extra });
+/** The object-position of every poster layer, as fractions: { id, active, x, y }. */
+const layerFocus = (page) => page.evaluate(() => [...document.querySelectorAll('.poster-layer')].map((l) => {
+  const [x, y] = getComputedStyle(l).objectPosition.split(' ').map((v) => (v.endsWith('%') ? parseFloat(v) / 100 : NaN));
+  return { id: l.id, active: l.classList.contains('active'), alt: l.alt, x, y };
+}));
+const activeFocus = async (page) => (await layerFocus(page)).find((l) => l.active);
+/** Counts the reads of canvas pixels (getImageData) from the page's start: Smart crop makes one per poster, and nothing else in these cases reads. */
+const countReads = (page) => page.addInitScript(() => {
+  window.__reads = 0;
+  const read = CanvasRenderingContext2D.prototype.getImageData;
+  CanvasRenderingContext2D.prototype.getImageData = function (...a) {
+    window.__reads++;
+    return read.apply(this, a);
+  };
+});
+const reads = (page) => page.evaluate(() => window.__reads);
+/** The luminance sum of the screen pixel at fractions (fx, fy) of the window. */
+const windowPixel = async (page, g, fx, fy) => sum((await pixels(page, [[g.win.left + g.win.width * fx, g.win.top + g.win.height * fy]]))[0]);
+
+/** Whether a screen pixel (its r + g + b) is on a stripe: the poster's are 305 (red) and 765 (white), its dark part 48; a band shows them a quarter as bright (76 and 12). */
+const lit = (v, min = 150) => v > min;
+const quarterBright = (v) => v > 0 && v <= 0.25 + 1e-9;
+
+for (const [shape, fit] of [['tall', 'contain'], ['tall', 'cover'], ['wide', 'contain'], ['wide', 'cover']]) {
+  gapCase(`39 smart crop: a ${shape} poster at fit ${fit} covers the window about its stripes`, { settings: cropSettings({ posterFit: fit }) }, async ({ page, app, mock }) => {
+    await mock.post('poster-shape', { shape });
+    await prepare(page, app);
+    const g = await geometry(page);
+    const focus = await activeFocus(page);
+    assert.equal(g.fit, 'cover', 'the poster covers the window');
+    assert.equal(g.gapShown, false, 'so no band shows');
+    assert.ok(bandsOf(g).widest < 1, `and the poster leaves no gap: ${JSON.stringify(bandsOf(g).gaps)}`);
+    if (shape === 'tall') {
+      // The stripes fill the first 540 of 900 rows; the window shows 790 of them. Cut about the stripes (y = 0) their end is at 0.68 of the window's height;
+      // about the centre (y = 0.5) at 0.61; about the bottom (y = 1) at 0.54.
+      assert.equal(focus.x, 0.5, 'the axis with no overflow is exactly 0.5');
+      assert.ok(focus.y < 0.05, `the focus is the top, not the centre: ${focus.y}`);
+      assert.ok(lit(await windowPixel(page, g, 0.5, 0.64)) && !lit(await windowPixel(page, g, 0.5, 0.74)), 'and the stripes end where the top crop puts their end');
+    } else {
+      // The stripes fill the first 540 of 900 columns; the window shows 455 of them, so it can start anywhere up to 85 and keep every stripe.
+      assert.equal(focus.y, 0.5, 'the axis with no overflow is exactly 0.5');
+      assert.ok(focus.x > 0 && focus.x < 0.25, `the focus is the left side, not the centre: ${focus.x}`);
+      assert.ok(lit(await windowPixel(page, g, 0.9, 0.5)) && lit(await windowPixel(page, g, 0.1, 0.5)), 'the window shows stripes edge to edge');
+    }
+    check(`smart crop, ${shape} at ${fit}: object-position ${(focus.x * 100).toFixed(2)}% ${(focus.y * 100).toFixed(2)}%, no band`);
+  });
+}
+
+gapCase('40 smart crop: fit fill is unchanged', { settings: cropSettings({ posterFit: 'fill' }) }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await prepare(page, app);
+  const g = await geometry(page);
+  assert.equal(g.fit, 'fill', 'the poster is still stretched');
+  for (const l of await layerFocus(page)) assert.deepEqual([l.x, l.y], [0.5, 0.5], `${l.id} is not moved`);
+  check('smart crop, fit fill: stretched as before, object-position 50% 50%');
+});
+
+gapCase('41 smart crop: a scale under 100 still leaves its bands, filled with the blur, and the poster keeps its focus', { settings: cropSettings({ posterScale: 80 }) }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await prepare(page, app);
+  const g = await geometry(page);
+  assert.equal(g.fit, 'cover');
+  assert.equal(await gapOn(page), true, 'the bands show');
+  assert.equal(await page.locator('#gap-fill canvas.active').count(), 1, 'a blur fills them');
+  assert.ok(g.box.width < g.win.width * 0.85 && g.box.height < g.win.height * 0.85, 'the poster is the smaller one');
+  const focus = await activeFocus(page);
+  assert.equal(focus.x, 0.5);
+  assert.ok(focus.y < 0.05, `the focus is kept: ${focus.y}`);
+  // The band beside the poster continues the poster's edge: the right column of what the poster shows. Cut about the stripes it is red down to
+  // 0.68 of the poster's height (where the stripes end) and dark below; cut about the centre the stripes would end at 0.61.
+  const x = g.box.left + g.box.width + (g.win.left + g.win.width - g.box.left - g.box.width) / 2;
+  const [high, low] = (await pixels(page, [[x, g.box.top + g.box.height * 0.64], [x, g.box.top + g.box.height * 0.74]])).map(sum);
+  assert.ok(lit(high, 40) && !lit(low, 40), `the band follows the poster's cut: ${high} above, ${low} below`);
+  assert.ok(quarterBright(await effectiveBrightness(page, '#gap-fill canvas.active')), 'at most a quarter bright');
+  check(`smart crop at scale 80: bands filled with the blur (band pixels ${high} / ${low}), focus kept`);
+});
+
+gapCase('42 smart crop: an offset and a nudge move the poster from its focus position', { settings: cropSettings({ posterOffsetY: 10 }) }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await prepare(page, app);
+  const g = await geometry(page);
+  assert.ok(Math.abs(g.box.top - g.win.top - g.stage.height * 0.1) < 1.5, `the saved offset moves the box 10 % of the stage down: ${g.box.top - g.win.top}`);
+  assert.equal(await gapOn(page), true, 'and the strip it opens is filled');
+  const before = await activeFocus(page);
+  assert.ok(before.y < 0.05 && before.x === 0.5, 'the focus is still the top');
+  await page.keyboard.press('s');
+  await page.waitForSelector('#settings[open]');
+  await page.click('#position-btn');
+  await page.waitForSelector('body.positioning');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.waitForFunction((top) => document.getElementById('poster-box').getBoundingClientRect().top > top + 5, g.box.top, { timeout: 5000 });
+  const g2 = await geometry(page);
+  assert.ok(Math.abs(g2.box.top - g.box.top - g.stage.height * 0.01) < 1.5, `a nudge of 1 moves the box 1 % of the stage: ${g2.box.top - g.box.top}`);
+  const after = await activeFocus(page);
+  assert.deepEqual([after.x, after.y], [before.x, before.y], 'the focus is kept while it moves');
+  check(`smart crop: offset 10 % and a 1 % nudge moved the box by ${(g.box.top - g.win.top).toFixed(1)} and ${(g2.box.top - g.box.top).toFixed(1)} px, focus ${after.y}`);
+});
+
+gapCase('43 smart crop: each poster keeps its own focus, and the last one is not used for the next', { settings: limitPool({ gapFill: 'crop', randomPoolSize: 3, crossfadeMs: 4000 }) }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await page.goto(app.url);
+  await posterShown(page);
+  await settled(page);
+  const first = await activeFocus(page);
+  assert.ok(first.y < 0.05 && first.x === 0.5, `the tall poster is cut about its top: ${JSON.stringify(first)}`);
+  await mock.post('poster-shape', { shape: 'wide' });
+  await clickRefresh(page);
+  await page.waitForFunction((alt) => document.querySelector('.poster-layer.active')?.alt !== alt, first.alt, { timeout: 15000 });
+  const [now, before] = [await activeFocus(page), (await layerFocus(page)).find((l) => !l.active)];
+  assert.ok(now.alt !== first.alt && now.y === 0.5 && now.x < 0.25 && now.x > 0, `the wide poster is cut about its left: ${JSON.stringify(now)}`);
+  assert.deepEqual([before.x, before.y], [first.x, first.y], 'the poster fading out keeps the focus it was shown with');
+  // A poster that comes later is cut about its own picture, whatever its layer held before (a poster with its stripes at the bottom is neither of the two above).
+  await mock.post('poster-shape', { shape: 'low' });
+  const seen = new Set([first.alt, now.alt]);
+  let third = null;
+  for (let i = 0; i < 12 && !third; i++) {
+    const was = (await activeFocus(page)).alt;
+    await clickRefresh(page);
+    await page.waitForFunction((alt) => document.querySelector('.poster-layer.active')?.alt !== alt, was, { timeout: 15000 });
+    const f = await activeFocus(page);
+    if (!seen.has(f.alt)) third = f;
+  }
+  assert.ok(third, 'a third title came up');
+  assert.ok(third.x === 0.5 && third.y > 0.95, `the low poster is cut about its bottom, not the top the first poster was cut at: ${JSON.stringify(third)}`);
+  check(`smart crop, a change: ${JSON.stringify([first.x, first.y])} then ${JSON.stringify([now.x, now.y])}, the old one kept its own while it faded`);
+});
+
+gapCase('44 smart crop: a poster is read once, whatever the layout does', { settings: cropSettings() }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await countReads(page);
+  await prepare(page, app);
+  assert.equal(await reads(page), 1, 'one read for the first poster');
+  const width = await page.evaluate(() => document.getElementById('stage').offsetWidth);
+  await page.setViewportSize({ width: 900, height: 1600 });
+  await page.waitForFunction((w) => document.getElementById('stage').offsetWidth !== w, width, { timeout: 5000 });
+  assert.equal(await reads(page), 1, 'a resize lays out again but reads nothing');
+  await page.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  await page.waitForSelector('#settings[open]');
+  await page.selectOption('select[name="gapFill"]', 'blur');
+  await page.selectOption('select[name="gapFill"]', 'crop');
+  await page.waitForFunction(() => document.querySelector('.poster-layer.active').style.objectPosition !== '', null, { timeout: 5000 });
+  assert.equal(await reads(page), 1, 'a style change and back reads nothing either: the poster keeps what was read');
+  check('smart crop: one read for one poster through a resize and a style change');
+});
+
+gapCase('45 smart crop: a poster that cannot be read is cut about the centre', { settings: cropSettings() }, async ({ page, app, mock }) => {
+  await mock.post('poster-shape', { shape: 'tall' });
+  await page.addInitScript(() => {
+    CanvasRenderingContext2D.prototype.getImageData = () => { throw new DOMException('tainted', 'SecurityError'); };
+  });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await prepare(page, app);
+  const g = await geometry(page);
+  const focus = await activeFocus(page);
+  assert.deepEqual([focus.x, focus.y], [0.5, 0.5], 'the centre');
+  assert.equal(g.fit, 'cover', 'and the poster still covers the window');
+  assert.deepEqual(errors, [], 'nothing is thrown');
+  check('smart crop, canvas unreadable: 50% 50%, poster shown, no error');
+});
 
 // ---------- run ----------
 

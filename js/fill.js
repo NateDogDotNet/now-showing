@@ -4,6 +4,8 @@
 // The blur is a tiny canvas drawn once per poster and upscaled by CSS, never `filter: blur()` or `backdrop-filter` on a
 // full-screen layer: that is the Pi GPU cost pi-stability removed.
 
+import { SAMPLE_MAX, scoreSample } from './crop.js';
+
 /** Intrinsic width of the backdrop canvas. A hard cap (64) applies whatever a caller asks for. */
 export const BACKDROP_WIDTH = 48;
 const BACKDROP_MAX_WIDTH = 64;
@@ -145,7 +147,7 @@ export function infoParts(poster, formatRuntime) {
 // upscaled by CSS; 'matte' is one flat colour from the poster's edge. Both sit at BACKDROP_OPACITY inside the stage.
 
 /** The gap fill's styles; 'none' draws nothing. */
-export const GAP_STYLES = ['none', 'blur', 'matte', 'backdrop'];
+export const GAP_STYLES = ['none', 'blur', 'matte', 'backdrop', 'crop'];
 /** The backdrop canvas is never more than this many pixels on its longer side; CSS scales it up (the Pi GPU cost, R-FILL-3). */
 export const GAP_BACKDROP_MAX = 256;
 /** The width, in pixels, the backdrop is asked of the server at: far under the 480 the ruling allows (D232 2). */
@@ -246,12 +248,14 @@ export function drawGapBackdrop(canvas, img, win) {
 }
 
 /**
- * The gap fill that is drawn (D232): 'none' | 'blur' | 'matte' | 'backdrop'. The style 'backdrop' draws the backdrop only when the
+ * The gap fill that is drawn (D232, D233): 'none' | 'blur' | 'matte' | 'backdrop'. The style 'crop' (Smart crop) draws the blur in the bands it
+ * leaves (a scale under 100 or an offset). The style 'backdrop' draws the backdrop only when the
  * poster on screen names one, did not come from the offline cache and its backdrop has loaded (`loaded`, for THIS poster); in every other
  * case it is the 'blur' of that poster, never the backdrop of another title. The other styles, and an unknown one ('none'), are themselves.
  */
 export function gapFillKind({ style, poster, loaded }) {
   if (style === 'backdrop') return loaded && poster?.backdrop && poster.source !== 'cache' ? 'backdrop' : 'blur';
+  if (style === 'crop') return 'blur';
   return style === 'blur' || style === 'matte' ? style : 'none';
 }
 
@@ -303,5 +307,39 @@ export function swapGapFill(canvases, next, img, style, plan = null) {
 
 /** Whether the gap layer shows: a style is on and the poster leaves at least one band. The layer fades to this with the poster. */
 export function gapLayerOpen(style, bands) {
-  return (style === 'blur' || style === 'matte' || style === 'backdrop') && Array.isArray(bands) && bands.length > 0;
+  return (style === 'blur' || style === 'matte' || style === 'backdrop' || style === 'crop') && Array.isArray(bands) && bands.length > 0;
+}
+
+// ---- Smart crop (R-FILL-3, D233) ----
+
+/**
+ * Reads `img` as a sample of at most SAMPLE_MAX pixels on its longer side (never enlarged): `{ width, height, data }` as getImageData
+ * gives it. Null, never a throw, for an image that has not loaded, a canvas that cannot draw, or one the browser will not let us read
+ * (a cross-origin poster): the caller then crops about the centre.
+ */
+export function sampleImage(canvas, img) {
+  const nw = img?.naturalWidth;
+  const nh = img?.naturalHeight;
+  if (!(nw > 0 && nh > 0)) return null;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  const scale = Math.min(1, SAMPLE_MAX / Math.max(nw, nh));
+  const w = Math.max(1, Math.round(nw * scale));
+  const h = Math.max(1, Math.round(nh * scale));
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, w, h);
+    const { data } = ctx.getImageData(0, 0, w, h);
+    return { width: w, height: h, data };
+  } catch {
+    return null;
+  }
+}
+
+/** The detail of `img` for Smart crop (crop.js scoreSample of its sample); null when it cannot be read. Once per poster: focusFor answers any aspect from it. */
+export function cropProfile(canvas, img) {
+  return scoreSample(sampleImage(canvas, img));
 }

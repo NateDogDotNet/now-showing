@@ -43,6 +43,10 @@
 //   POST /__mock/art-fail[?status=500]        answer background art requests (the photo transcoder with url=<.../art/...>) with that status (status=200 = normal again)
 //   POST /__mock/art-hold  /  POST /__mock/art-release[?count=N]   hold background art requests unanswered until released (a late load); the request is in the log at once.
 //                                             Release answers all of them and stops holding; count=N answers only the N oldest, match=<text> only those whose art path contains the text, and either keeps holding.
+//   POST /__mock/poster-shape?shape=tall|wide|low|plain   the posters the photo transcoder serves (not the backdrop art) from now on: `tall` is 600 x 900 and `wide` 900 x 600, each
+//                                             with its detail (high-contrast stripes) in the first 60 % of its longer side and the rest flat dark, so the detail is off-centre (Smart crop, D233 6);
+//                                             `low` is 600 x 900 with its stripes in the last 60 % of the height;
+//                                             `plain` (the default) is the usual poster with its detail about the centre
 //   GET  /__mock/stats                       {transcode, other}: image requests vs other Plex requests
 //   GET  /__mock/log                          {requests}: every Plex request since the last reset, "path?query" without the token
 //   POST /__mock/reset-stats                  zero the counters and clear that log
@@ -173,6 +177,7 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
   const player = { commands: [], received: 0, fail: 'none', queues: [], queueStatus: 200, tokens: 0, tokenStatus: 200 }; // what the players received (Play now), and how the forward fails
   let sessionsStatus = 200;
   let artStatus = 200; // what a background art request answers (/__mock/art-fail)
+  let posterShape = 'plain'; // the poster the photo transcoder serves (/__mock/poster-shape)
   let artHold = false; // background art requests wait until /__mock/art-release
   const held = []; // the answers waiting for it
   let countsStatus = 200; // the library count request (/library/sections/1/all with X-Plex-Container-Size=0)
@@ -329,6 +334,7 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
         ratings.set(url.searchParams.get('ratingKey'), rating === 'none' ? '' : rating);
       }
       if (action === 'art-fail') artStatus = url.searchParams.has('status') ? Number(url.searchParams.get('status')) || 200 : 500;
+      if (action === 'poster-shape') posterShape = ['tall', 'wide', 'low'].includes(url.searchParams.get('shape')) ? url.searchParams.get('shape') : 'plain';
       if (action === 'art-hold') artHold = true;
       if (action === 'art-release') {
         // No parameter: answer every held request and stop holding. `count` answers only that many of the oldest, and `match` only the held
@@ -518,7 +524,7 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
         return answer();
       }
       res.writeHead(200, { ...cors, 'Content-Type': 'image/svg+xml' });
-      return res.end(posterSvg(m));
+      return res.end(posterShape === 'plain' ? posterSvg(m) : offCentrePosterSvg(m, posterShape));
     }
     json(404, { error: 'Not found' });
   });
@@ -550,5 +556,23 @@ function posterSvg(m) {
   <path d="M260 260 L380 330 L260 400 Z" fill="#fff" fill-opacity=".8"/>
   ${lines.map((l, i) => `<text x="300" y="${640 + i * 70}" font-family="Georgia, serif" font-size="58" font-weight="bold" fill="#fff" text-anchor="middle">${esc(l)}</text>`).join('\n  ')}
   <text x="300" y="830" font-family="Georgia, serif" font-size="34" fill="#ddd" text-anchor="middle">${m.year}</text>
+</svg>`;
+}
+
+/**
+ * A poster whose detail is off-centre (Smart crop, D233 6): `tall` is 600 x 900 and `wide` 900 x 600 (`low` is the tall one upside down: its stripes are in the last 60 % of the height). The first 60 % of the longer side is high-contrast
+ * stripes (white and red, 30 px each, across the shorter side), the rest is flat near-black, so a crop about the centre loses stripes that a crop about
+ * the stripes keeps. The title is the document's <title>, not drawn.
+ */
+function offCentrePosterSvg(m, shape) {
+  const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+  const [w, h] = shape === 'wide' ? [900, 600] : [600, 900];
+  const [dw, dh] = shape === 'wide' ? [540, 600] : [600, 540]; // the striped part: the first 60 % of the longer side (the last, for `low`)
+  const y0 = shape === 'low' ? h - dh : 0;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+  <title>${esc(m.title)}</title>
+  <defs><pattern id="s" width="60" height="60" patternUnits="userSpaceOnUse"><rect width="30" height="60" fill="#ffffff"/><rect x="30" width="30" height="60" fill="#d32f2f"/></pattern></defs>
+  <rect width="${w}" height="${h}" fill="#101010"/>
+  <rect y="${y0}" width="${dw}" height="${dh}" fill="url(#s)"/>
 </svg>`;
 }
