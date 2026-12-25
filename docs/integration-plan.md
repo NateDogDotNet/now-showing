@@ -1828,7 +1828,7 @@ Facts this section stands on (each read or run on 2026-12-25 at 2d7b34e3, which 
 ### 84. `fade-fixes` — The outgoing poster keeps its look to the end of the fade
 - **Goal:** a band fades out to the end however late the device runs, and the outgoing poster keeps the fit it was shown with, and its image.
 - **Requirements:** R-FILL-3 · **Rulings:** D67, D89, D234 4, D235 5, D241 · **Mode:** afk · **Tags:** ui · **Blocked by:** `flaky-tests` (order only: its load run)
-- **Output:** `js/display.js`, `tests/e2e/gap-fill.spec.mjs`
+- **Output:** `js/display.js`, `tests/e2e/gap-fade.spec.mjs` (new: the cases 46 to 55, D243), `tests/e2e/gap-fill.spec.mjs` (only what an old case needs to keep holding)
 
 When a band's fade-out ends ("handed back" means `#poster-box` loses `gap-open`, and `#gap-fill` is hidden if Gap fill was turned off). "A fade runs" means that a transition is in progress on the tint; a paused one is in progress. "The change" is the layout that began the fade-out. A "look" is the app checking whether a fade runs; the first look comes no later than `crossfadeMs` + 500 ms after the change:
 
@@ -1869,7 +1869,7 @@ When the outgoing poster's image goes (the rule of the band, on the outgoing lay
 | O3 | a third poster takes the layer first | the new poster's image is never removed by the old one's end | same |
 
 - **Acceptance criteria:**
-  1. `out=$(npm run test:e2e -- gap-fill 2>&1); rc=$?; printf '%s\n' "$out" | tail -60; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (46|47|48|49|50|51|52|53|54|55) ' | sort -u | wc -l)" = 10` — new cases. Each prints exactly one `check` line, which starts with its number; its parts are steps inside it:
+  1. `out=$(npm run test:e2e -- gap-fade 2>&1); rc=$?; printf '%s\n' "$out" | tail -60; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (46|47|48|49|50|51|52|53|54|55) ' | sort -u | wc -l)" = 10` — new cases, in their own spec `tests/e2e/gap-fade.spec.mjs` (D243: with them `gap-fill` came within seconds of the runner's 180 s limit and was cut off on a loaded host). Case 46 also holds a running fade past twelve looks (10 501 ms after the change: `gap-open` is still on), and case 52 also shows that a poster still loading into the layer when the old fade ends keeps its image (D243). Each prints exactly one `check` line, which starts with its number; its parts are steps inside it:
      - **46** (E2, E8): Gap fill blur, fit "Fit inside window", `crossfadeMs` 4000, a poster with bands and then one without. The fades are paused part-way and the page's clock is run to 4501 ms after the change (4000 + the 500 of `js/display.js:241`, + 1). Right: `gap-open` is still on the box and its background is transparent. Today: it is gone and the box is black. Then the fade is finished and `gap-open` goes. The same again with Gap fill turned off in Settings: `#gap-fill` is not hidden until the fade is finished.
      - **47** (E3, E4): the page swallows every `transitionend`; the fade is finished and the clock is run 500 ms past the later of its end and `crossfadeMs`: the band is handed back. The same with `crossfadeMs` 0, 500 ms after the change. These two guard the fallback: they pass for today's code and fail if the fallback is deleted. Then, with `crossfadeMs` 4000 and the event swallowed, the fade ends later than `crossfadeMs` + 500 ms: it is held to 6000 ms after the change, `gap-open` is still on then (today it went at 4500 ms), and it is gone when the clock has run 500 ms past the fade's end.
      - **48** (E5, E6): during the fade-out a poster with bands comes; two `transitionend` events for `opacity` are sent to the tint and the clock is run 4501 ms: `gap-open` stays. A guard, as 47.
@@ -1880,7 +1880,7 @@ When the outgoing poster's image goes (the rule of the band, on the outgoing lay
      - **53** (E10): `crossfadeMs` 4000, the transition cancelled part-way, and the clock run to 5001 ms after the change (the first look at 4500 at the latest, + 500, + 1): the band is handed back, not held for good. A guard: it passes for today's code.
      - **54** (T6): fit "Fit inside window", a 2:3 poster going out and a 759 x 1000 one coming in, fades paused part-way, and Gap fill switched from off to blur in Settings: the outgoing layer is `contain` and the incoming one `cover`. Today both are `cover`.
      - **55** (E7, E11): every `transitionend` swallowed, `crossfadeMs` 4000. At 2000 ms into the fade-out comes, in turn: a resize event; a third poster without a band; Cross-fade saved as 10000. The fade is then finished before 4000 ms. Right, each time: `gap-open` leaves the box once, and is gone 4501 ms after the change. Today it is still on then.
-  2. `npm run test:e2e -- fill smoke display-decode position` (unchanged suites)
+  2. `npm run test:e2e -- gap-fill fill smoke display-decode position` (unchanged suites; `gap-fill` holds its old cases only)
   3. `npm test`
   4. `node scripts/check-precache.mjs`
   5. scope: only the Output paths changed.
