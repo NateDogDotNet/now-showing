@@ -1782,3 +1782,243 @@ Facts this section stands on (invocation probes, 2026-11-28; `.orchestrator/phas
 The cursor chain and the gap-fill chain have no prerequisite between them, but `cursor-idle-fix` and both gap-fill phases list `js/main.js`, `css/app.css` and `docs/spec.md`. When `cursor-idle-fix` is takeable while a gap-fill phase runs, it runs in its own worktree and lands after that phase, with a seam run of both suites on the merged tree. Reviewers get their own pairs: 18680/19001, 18580/18901. The conductor uses 18780/19101.
 
 Out of scope for run 14 (D231): better-fitting artwork (D231 3, stays on the Roadmap); face or text detection (D231 2); TMDB backdrops for a server's poster; backdrops in the offline cache; an OS-level pointer hider installed by the app or the device helper.
+
+## Run 15 — 2.5.3: the loose ends of 2.5.2 and of runs 11 and 12 (D241)
+
+Drafted on the owner's word (2026-12-25, D241: every stop is answered with its recommended default). Starting commit: `main` db7fbb68, on branch `2.5.3`, which is pushed when the release closes. No pull request, merge, tag or GitHub release unless the owner asks (D13, D79). Conventions are as in runs 3–14. Everything is tested against mock servers only.
+
+Facts this section stands on (each read or run on 2026-12-25 at 2d7b34e3, which has the app code of db7fbb68; the probes ran in a scratch clone):
+
+*The fades (`js/display.js`)*
+- The end of a band's fade is the tint's own `transitionend`, or a timer: `gapHideTimer = setTimeout(done, (settings?.crossfadeMs ?? 0) + 500);` (`js/display.js:241`). `done` takes `gap-open` off `#poster-box`, whose own background is black (`css/app.css:61`), and hides `#gap-fill` when the style is off (`js/display.js:227-231`). The timer counts from the layout pass that closed the band, not from the fade.
+- Probe, `crossfadeMs` 4000, fades paused at 40 %, the page's clock run on: with the tint still at opacity 0.079, `gap-open` was gone and the box was `rgb(0, 0, 0)`. The band had snapped to black.
+- Both poster layers take their fit from one property on their box: `el.box.style.setProperty('--poster-fit', fit)` (`js/display.js:375`), read by `.poster-layer { object-fit: var(--poster-fit, cover); }` (`css/app.css:69`). `closeGap` answers `cover` for a contained poster whose bands are under `MIN_GAP_PX = 4` (`js/layout.js:80`, `:158`). `show()` runs `layout()` for the incoming poster at the start of the fade (`js/display.js:511`).
+- Probe, fit "Fit inside window", Gap fill blur or matte, a 2:3 poster followed by a 759 x 1000 one: the outgoing poster was `contain` before the change and `cover` during it, at opacity 0.32. With Gap fill off it stayed `contain`.
+- `crossfadeMs` defaults to 1200 and may be 0 to 10000 (`js/settings.js:228`). Under reduced motion `.poster-layer` has no transition (`css/app.css:724-725`), but `.gap-tint` and `.fill-canvas` are not in that rule, so the band still fades. At `crossfadeMs` 0 nothing fades and no `transitionend` comes.
+- `tests/e2e/gap-fill.spec.mjs` ends at case 45. Its case 15 already holds back the 6500 ms timer (6000 + 500) because it fired during the reading on a slow machine.
+- The outgoing poster's image goes by a timer too: `prev.removeAttribute('src')` at `crossfadeMs` + 200 ms after the change (`js/display.js:515-525`). Probe, `crossfadeMs` 4000, fades paused at 40 %: at 4100 ms the outgoing layer had its image, at 4201 ms it had none, at opacity 0.32.
+- Each layout pass clears the band's timer and starts it again (`js/display.js:217`, `:241`). Probes, `crossfadeMs` 4000, every `transitionend` swallowed, and at 2000 ms into the fade-out one of: a resize event, a third poster without a band, Cross-fade saved as 10000. Each time `gap-open` was still on the box 4501 ms after the change; after the first two it was gone at 6601 ms.
+- Probe, the same change with every transition cancelled part-way: the tint was at 0 at once and `gap-open` was gone at 5001 ms.
+- Probe, fit "Fit inside window", Gap fill switched from off to blur at 40 % of the fade from a 2:3 poster to a 759 x 1000 one: both layers were `contain` before the switch and both were `cover` after it, though the 2:3 poster closes to `contain` by its own shape.
+
+*The flaky tests*
+- `random()` draws with `for (const meta of pool.sort(() => Math.random() - 0.5))` (`js/poster-cache.js:211`). That is not a fair shuffle. In 2,000,000 shuffles of four entries the first place went to them 35.9, 14.1, 18.7 and 31.3 % of the time.
+- `drawn` in `tests/poster-cache.test.js:448-452` makes 40 draws and expects to see every entry. With those shares, 40 draws miss one of four entries about once in 387; the real `random()` did so in 21 of 8000 sets (1 in 381). A fair draw misses about once in 24,900. The case at `:514` asks for four entries at `:522`.
+- `groupAlive` reads `/proc/<pid>/stat` of every process on the machine, one after another (`scripts/device-helper.mjs:43-57`). With 377 to 387 processes, one look took 46 to 1273 ms on the devbox as it was, and up to 3442 ms under load (eight `yes` processes on its 4 CPUs, beside another test loop of this drafter's).
+- The zombie case asserts `Date.now() - t0 < 1500` (`tests/device-helper.test.js:607`). In a separate probe that made the same group, the group's only state was `Z` in every look read (18), so the helper's answer is right and only the time is long.
+- Failures counted: the zombie case alone, 0 of 40 as the host was and 1 of 40 with eight `yes`; the whole file with eight `yes`, 6 of 20, and with the other loop too, 5 of 25; `npm test` with both, 10 of 12. In those 12 runs a second case failed 5 times: "after every command, success or failure, its process group is killed before the lock is released" (`:517`, `test timed out after 15000ms`). It makes four real commands, each with one look; one passing run spent 10.0 s in its four looks.
+- `random()` goes on to the next entry in its order when an image is missing (`js/poster-cache.js:211-214`). Six entries, one of them `excludeKey` and one with its image gone, a seeded generator, 4000 draws: the other four came up 1358, 1074, 809 and 759 times, the two never.
+
+*The follow-ups*
+- `addressOf` **is already idempotent**: `v.trim().replace(/[\s/]+$/, '')` (`js/settings.js:31`), changed by 0661cdbe in 2.4.3, with a table test at `tests/settings.test.js:1008`. A sweep of 137,257 strings (up to 6 characters from `a`, space, `/`, tab, `:`, U+00A0, U+FEFF) found no exception. The Roadmap entry is out of date.
+- The first server's stored address is not cleaned with it: `serverUrl: ['', (v, d) => str(v, d).replace(/\/+$/, '')]` (`js/settings.js:167`). `"http://jf:8096 /"` loads as `"http://jf:8096 "`, while another server's address is cleaned by `cleanServer` (`js/settings.js:48`). Nothing in the code speaks against cleaning it: with that line changed in the scratch clone, all 1421 unit tests passed.
+- The pill and the limited empty card say names only for two or more different names (`js/main.js:608-614`). Probe, every server down: one server named "Den" → card "Could not reach Plex (network or CORS error).", pill "Can't reach Plex". A Plex and a Jellyfin server both named "Den" → pill "Can't reach Plex and Jellyfin", and with now playing on the card says "Could not reach Den (network or CORS error)." twice.
+- An error is worded with a server's name by `named` (`js/sources/index.js:229-232`), only in `createSources`. One failing server throws its own error (`:249`), and a household of one uses `createSource` (`:108`), which knows no name.
+- **Which servers are counted today.** The pill and the limited card take every server in the stored list, whether it failed or answered (`serverNames`, `js/main.js:608-613`; used at `:455` and `:537`). The empty card and the notice take only servers that failed: with now playing on and every server failing, all of them, in list order (`sessions()` through `everywhere`, `js/sources/index.js:242-254`, `:292`); otherwise the failing servers of the chosen libraries, in the order of the chosen libraries, a repeated sentence said once (`js/engine.js:88-113`).
+- Probe, "Den", "Den" and "Attic" all down, Attic's library chosen first. Now playing on: the card says "Could not reach Den (network or CORS error)." twice and then Attic. Now playing off: Attic first, then Den once.
+- `named` gives the name to `String.replace` as the replacement (`js/sources/index.js:231`). Probe: a server named `A$&B` is told as "Could not reach APlexB (network or CORS error).", and `A$'B` as "Could not reach A (network or CORS error).B (network or CORS error).".
+- An automatic reload waits while any dialog is open and, separately, while the position tool is on (`reloadMustWait`, `js/reload.js:64-66`). `tests/reload.test.js:83` and `:101` pin the two, each alone.
+- The longest title, "Enter PIN to show the allowed devices", fits at 844x390 with rotation 270. Measured with the text set on today's prompt: it wraps to two lines (298 x 54 px, against 298 x 27 for "Enter PIN"), the prompt grows from 340 x 520 to 340 x 547 px of the 390 x 844 the viewer has, and to 340 x 567 with the lock message; nothing scrolls and nothing is cut off.
+- `tests/e2e/multi-server.spec.mjs` cases 25, 26, 34, 35 and 36 assert today's wording. It ends at case 39.
+- The PIN prompt's title is always "Enter PIN" (`js/kiosk.js:357`). `requestPin` takes no words (`js/pin-gate.js:19`). It is called at `js/main.js:512`, `:821`, `:841`, `:931` (Play now) and in `js/settings-ui.js:2267`, `:2275`, `:2284` (Allowed devices), `:2335`, `:2345`, `:2383`.
+- "Settings opened while the position tool is active resumes without the PIN": the way in is **Done** or **Escape**. Probe with a PIN set, kiosk mode off and on: both opened the sheet with no prompt (`resumeSheet`, `js/settings-ui.js:2100-2105`, called by `finish`, `js/position.js:262-265`). A notice's **Open settings** pressed while the tool is on does ask (`requestSettings`, `js/main.js:821`).
+- `tests/e2e/play-now.spec.mjs:179` (case P6d) asserts today's "asks for no second PIN" after Done.
+- The focus ring: **Open settings** now focuses "Image to show", a `<select>` (`js/main.js:1774-1781`), and Chromium draws its ring (`outline: solid 2px`) after a mouse click, a touch, and a PIN given by mouse or touch. The entry was about the Remove button, which is no longer the target. A `.btn` focused in its place got no ring.
+
+### 84. `fade-fixes` — The outgoing poster keeps its look to the end of the fade
+- **Goal:** a band fades out to the end however late the device runs, and the outgoing poster keeps the fit it was shown with, and its image.
+- **Requirements:** R-FILL-3 · **Rulings:** D67, D89, D234 4, D235 5, D241 · **Mode:** afk · **Tags:** ui · **Blocked by:** `flaky-tests` (order only: its load run)
+- **Output:** `js/display.js`, `tests/e2e/gap-fill.spec.mjs`
+
+When a band's fade-out ends ("handed back" means `#poster-box` loses `gap-open`, and `#gap-fill` is hidden if Gap fill was turned off). "A fade runs" means that a transition is in progress on the tint; a paused one is in progress. "The change" is the layout that began the fade-out. A "look" is the app checking whether a fade runs; the first look comes no later than `crossfadeMs` + 500 ms after the change:
+
+| # | Case | Right result | Today |
+|---|---|---|---|
+| E1 | `transitionend` on time | handed back then | same |
+| E2 | `transitionend` late: a fade still runs more than `crossfadeMs` + 500 ms after the change | nothing is handed back while the fade runs; handed back when it ends | handed back at `crossfadeMs` + 500 ms: the band snaps to black |
+| E3 | the event never comes, though the fade has finished, before or after `crossfadeMs` + 500 ms | handed back at most 500 ms after the later of the fade's end and `crossfadeMs` | handed back at `crossfadeMs` + 500 ms |
+| E4 | no fade runs: `crossfadeMs` 0 | handed back at most 500 ms after the change | same |
+| E5 | the event comes twice, or an earlier fade's event comes after a new band has opened | the second one does nothing; the new band stays open | same |
+| E6 | the next poster comes during the fade-out and leaves a band | the band stays open; no earlier event or timer closes it | same |
+| E7 | the next poster comes during the fade-out and leaves no band, or a resize or pixel shift lays out again | one fade-out goes on and is handed back once; E1 to E4, E10 and E11 apply to it, with the time counted from the change: a later layout does not start it again | the timer starts again at each layout |
+| E8 | Gap fill turned off during a fade or on a still poster | as E1 to E4, and `#gap-fill` leaves the page only then | as E2 |
+| E9 | reduced motion | the posters change at once and the band still fades, as today; E1 to E8, E10 and E11 apply | as E2 |
+| E10 | a look finds no fade running: the transition was cancelled, never started, or the tint was already at 0 (a fade that has finished is E3; `crossfadeMs` 0 is E4) | handed back at most 500 ms after that look | handed back at `crossfadeMs` + 500 ms |
+| E11 | Cross-fade is changed in Settings during the fade-out | the `crossfadeMs` in force at the change counts; the new value does not move the first look | the timer starts again with the new value |
+
+There is no upper limit on E2: a fade that is still running is waited for.
+
+What fit each poster is drawn with:
+
+| # | Case | Right result | Today |
+|---|---|---|---|
+| T1 | a poster with bands (`contain`), then one whose gap is closed (`cover`) | the outgoing one stays `contain` for the whole fade, and its picture does not move while the shared box keeps its size (the few pixels by which `closeGap` can grow the box are unchanged by this phase) | it turns `cover` at the start of the fade |
+| T2 | the reverse | the outgoing one stays `cover` for the whole fade | it turns `contain` |
+| T3 | a third poster during the fade | each poster has its own fit; the reused layer has the new poster's, never the one it held before | one fit for both layers |
+| T4 | `crossfadeMs` 0, or reduced motion | the incoming poster has its own fit at once; the outgoing one is not seen | same |
+| T5 | a resize or pixel shift during the fade, or a setting other than those of T6 that lays out again (rotation, scale, offset, frame) | each poster keeps its own fit, as T1 and T2; when the window really changes, both are laid out in the new window | as T1 and T2 |
+| T6 | Poster fit or Gap fill changed in Settings during the fade | at once, each layer gets the new setting's result for its own poster's shape | both layers get the incoming poster's result |
+| T7 | Gap fill off or Smart crop | unchanged: off, both have the Poster fit setting; Smart crop, both `cover`, each with its own focus | same |
+
+When the outgoing poster's image goes (the rule of the band, on the outgoing layer's own fade, with today's 200 ms in place of 500):
+
+| # | Case | Right result | Today |
+|---|---|---|---|
+| O1 | the outgoing layer still fades more than `crossfadeMs` + 200 ms after the poster change | the image stays until that fade has ended, and goes at most 200 ms after it, also when the event is missed | gone at `crossfadeMs` + 200 ms: the poster vanishes part-way |
+| O2 | no fade runs on it: `crossfadeMs` 0, reduced motion, a cancelled transition | gone at most 200 ms after the look that finds none; the first look comes no later than `crossfadeMs` + 200 ms after the poster change | gone at `crossfadeMs` + 200 ms |
+| O3 | a third poster takes the layer first | the new poster's image is never removed by the old one's end | same |
+
+- **Acceptance criteria:**
+  1. `out=$(npm run test:e2e -- gap-fill 2>&1); rc=$?; printf '%s\n' "$out" | tail -60; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (46|47|48|49|50|51|52|53|54|55) ' | sort -u | wc -l)" = 10` — new cases. Each prints exactly one `check` line, which starts with its number; its parts are steps inside it:
+     - **46** (E2, E8): Gap fill blur, fit "Fit inside window", `crossfadeMs` 4000, a poster with bands and then one without. The fades are paused part-way and the page's clock is run to 4501 ms after the change (4000 + the 500 of `js/display.js:241`, + 1). Right: `gap-open` is still on the box and its background is transparent. Today: it is gone and the box is black. Then the fade is finished and `gap-open` goes. The same again with Gap fill turned off in Settings: `#gap-fill` is not hidden until the fade is finished.
+     - **47** (E3, E4): the page swallows every `transitionend`; the fade is finished and the clock is run 500 ms past the later of its end and `crossfadeMs`: the band is handed back. The same with `crossfadeMs` 0, 500 ms after the change. These two guard the fallback: they pass for today's code and fail if the fallback is deleted. Then, with `crossfadeMs` 4000 and the event swallowed, the fade ends later than `crossfadeMs` + 500 ms: it is held to 6000 ms after the change, `gap-open` is still on then (today it went at 4500 ms), and it is gone when the clock has run 500 ms past the fade's end.
+     - **48** (E5, E6): during the fade-out a poster with bands comes; two `transitionend` events for `opacity` are sent to the tint and the clock is run 4501 ms: `gap-open` stays. A guard, as 47.
+     - **49** (T1, T5): the posters of case 46, fades paused at 40 %. Right: the outgoing layer's computed `object-fit` is `contain`, before and after a resize event that changes no size, and the picture's edges are within 1 px of where they were before the change. Then the viewport goes from 1080x1920 to 900x1600: the outgoing layer is still `contain` and its box has the new window's size. Today: `cover` in all three.
+     - **50** (T2, T3): the reverse order: the outgoing layer stays `cover` (today `contain`). Then a third poster comes in the same fade. It is a 2:3 one, so its fit (`contain`) is not the one its layer held for the first poster (`cover`): the incoming layer is `contain`, and the second poster, now going out, keeps its own `contain`.
+     - **51** (E9, T4): reduced motion: the incoming poster is at opacity 1 with its own fit at once, and with the tint paused part-way at 4501 ms `gap-open` is still on (today it is gone).
+     - **52** (O1, O2, O3): `crossfadeMs` 4000, fades paused part-way, the clock run to 4201 ms after the change (4000 + the 200 of `js/display.js:524`, + 1). Right: the outgoing layer still has its image; today it has none. Then the fade is finished and the clock run 200 ms: the image is gone, with the event and with it swallowed. With reduced motion it is gone at 4400 ms. With a third poster in the same fade, that poster's image is still there after the clock has run past every one of these times.
+     - **53** (E10): `crossfadeMs` 4000, the transition cancelled part-way, and the clock run to 5001 ms after the change (the first look at 4500 at the latest, + 500, + 1): the band is handed back, not held for good. A guard: it passes for today's code.
+     - **54** (T6): fit "Fit inside window", a 2:3 poster going out and a 759 x 1000 one coming in, fades paused part-way, and Gap fill switched from off to blur in Settings: the outgoing layer is `contain` and the incoming one `cover`. Today both are `cover`.
+     - **55** (E7, E11): every `transitionend` swallowed, `crossfadeMs` 4000. At 2000 ms into the fade-out comes, in turn: a resize event; a third poster without a band; Cross-fade saved as 10000. The fade is then finished before 4000 ms. Right, each time: `gap-open` leaves the box once, and is gone 4501 ms after the change. Today it is still on then.
+  2. `npm run test:e2e -- fill smoke display-decode position` (unchanged suites)
+  3. `npm test`
+  4. `node scripts/check-precache.mjs`
+  5. scope: only the Output paths changed.
+- **Notes/hazards:** Hazard: no case may wait on real time. Use the page's fake clock (`clock` in `withApp`, then `page.clock.pauseAt` before the change and `runFor`) and pause the fades with `document.getAnimations()`; the fake clock does not move CSS transitions. `clock.install` alone lets the clock run on. Hazard: `css/app.css` is not in Output and is not needed: a `--poster-fit` set on a layer itself wins over its box's. Hazard: case 15's hold on the 6500 ms timer must still work or become needless; the case itself stays. Hazard: the box is shared too, and `closeGap` can grow it by a few pixels for the incoming poster (`js/layout.js:161-164`); that small move is not part of this phase, so case 49 uses posters for which the box does not change (924 px wide in both, in the probe). Hazard: a layer's image is a Blob URL that is released with it (`js/display.js:515-525`): O1 delays the release, it does not drop it. A real slow device is **(verify)**, a row for `release-2.5.3`.
+
+### 85. `flaky-tests` — Two tests that failed by chance or by load, and an uneven offline draw
+- **Goal:** both tests pass every time on a loaded host, and an offline display draws every cached poster that can be drawn equally often.
+- **Requirements:** R-SEL-1 (the offline draw) · **Rulings:** D107 ruling 4, D241 · **Mode:** afk · **Tags:** — · **Blocked by:** —
+- **Output:** `js/poster-cache.js`, `tests/poster-cache.test.js`, `tests/device-helper.test.js`
+- **Acceptance criteria:**
+  1. `test -f tests/poster-cache.test.js && node --test --test-reporter=tap --test-name-pattern='random\(\) draws every entry equally often' tests/poster-cache.test.js | grep -E '^ok [0-9]+ - random\(\) draws every entry equally often$'` — a new case: four cached entries, a seeded generator in place of the random source, 4000 draws. Right: each entry is drawn 880 to 1120 times (1000 expected; 120 is 4.4 standard deviations of a fair draw, and the seed makes the result fixed). Today, with such a generator: 1267, 736, 580 and 1417. Second part of the same case: six entries, one of them `excludeKey` and one whose stored image is missing. Right: those two are never drawn, and each of the other four is drawn 880 to 1120 times. Today, with such a generator: 1358, 1074, 809 and 759.
+  2. `test -f tests/device-helper.test.js && ! grep -qF 't0 < 1500' tests/device-helper.test.js && node --test --test-reporter=tap --test-name-pattern='a group of zombies counts as gone at the first look' tests/device-helper.test.js | grep -E '^ok [0-9]+ - a group of zombies counts as gone at the first look$'` — replaces the case at line 595: the same real zombie group and the real `/proc` read, with no limit on time. Right: `killProcessGroup` looks at the group once (one signal 0 through its `kill` option) and gives no warning.
+  3. `( P=; trap 'kill $P 2>/dev/null' EXIT; trap 'exit 143' HUP INT TERM; for i in 1 2 3 4 5 6 7 8; do yes >/dev/null & P="$P $!"; done; f=0; for i in $(seq 20); do node --test tests/device-helper.test.js >/dev/null 2>&1 || f=$((f+1)); done; echo "$f of 20 failed"; test $f -eq 0 )` — eight `yes` is two per CPU of the devbox (`nproc` 4). The same loop on today's tree: 6 of 20 failed, in 6 minutes. It stops its own load through a `trap`, also when a time limit ends it with a TERM signal. Give it a time limit of 10 minutes or more.
+  4. `test -f tests/device-helper.test.js && grep -qE "^test\('after every command, success or failure, its process group is killed before the lock is released', \{ timeout: 60_?000 \}" tests/device-helper.test.js` — that case's limit is 60 s (today 15 s).
+  5. `npm test`
+  6. `node scripts/check-precache.mjs`
+  7. scope: only the Output paths changed.
+- **Notes/hazards:** **Cause 1 is a fault of the app.** `pool.sort(() => Math.random() - 0.5)` favours some places, so an offline display showed some posters over twice as often as others and 40 draws could miss one. Shown by counting which entry comes first over 2,000,000 such shuffles, and by 8000 sets of 40 draws through the real `random()`. The existing 40-draw cases stay as they are: with a fair draw the four-entry case misses about once in 24,900 (it was 1 in 387). `random()` still tries another entry when a stored image is missing, still honours `excludeKey`, the limit and the selection, and returns null for an empty pool. "Equally often" holds among the entries that can be drawn: those left after `excludeKey`, the limit and the selection, without the ones whose stored image is missing. A missing image does not make its neighbour more likely. **Cause 2 is a fault of the test.** The helper answers correctly, but one look reads every process on the machine and takes seconds on a loaded host, longer than the test's 1500 ms. Shown by timing one look with and without load. `scripts/device-helper.mjs` is not changed. The case at line 517 fails from the same cause through its 15 s limit: a `timeout` in this file is a guard against a hang, not a measure of speed, so where a case makes real looks at `/proc` it must leave room for them (the longest look measured was 3.4 s, and that case makes four, which leaves no room in 15 s once a second load runs; its limit becomes 60 s). **The conductor's mutant for criterion 2:** with `m[1] !== 'Z'` taken out of `groupAlive`, the case must fail. The conductor makes that change in a scratch clone; it is not part of the command. Hazard: the generator put in place of the random source is taken out again when the case ends, also when it fails.
+
+### 86. `followup-fixes` — What runs 11 and 12 left open
+- **Goal:** the first server's address is cleaned like the others'; a server with a name is called by it; the PIN prompt says what it is for; and coming back from the position tool asks for the PIN.
+- **Requirements:** R-SRC-4, R-KIOSK-1, R-KIOSK-2, R-PLAY-1, R-SET-5 · **Rulings:** D165 4, D178 2, D179 3, D183, D188 5, D241 · **Mode:** afk · **Tags:** ui · **Blocked by:** `flaky-tests` (order only: its load run)
+- **Output:** `js/settings.js`, `js/sources/index.js`, `js/engine.js`, `js/main.js`, `js/kiosk.js`, `js/pin-gate.js`, `js/position.js`, `js/settings-ui.js`, `css/app.css` (only if case K2 needs it), `tests/settings.test.js`, `tests/sources.test.js`, `tests/reload.test.js`, `tests/kiosk.test.js`, `tests/e2e/multi-server.spec.mjs`, `tests/e2e/kiosk.spec.mjs`, `tests/e2e/play-now.spec.mjs`
+
+What a household is told when servers do not answer. The name is the stored name; a server with none is called by its type ("Plex"), as now. The names told are the distinct names of the servers concerned, each said once, in the stored order (the order of the server list). Which servers are concerned does not change: the pill and the limited card count every server in the list, also one that answered; the empty card and the notice count only servers that failed (see the facts):
+
+| # | Household and failure | Empty card and notice | Pill and limited card | Today |
+|---|---|---|---|---|
+| N1 | one server, named "Den" | "Could not reach Den (network or CORS error)." | "Can't reach Den"; "… while Den is unreachable." | "Plex" in all of them |
+| N2 | one server, no name | "Could not reach Plex …" | "Plex" | same |
+| N3 | several servers that share the name "Den", all down, of one type or two | "Could not reach Den …"; a sentence that would be the same for both is said once, now playing on or off | "Den", with "is" | type names, or the card says it twice |
+| N4 | two different names, both down | each named once | "Den and Attic", with "are" | same |
+| N5 | two different names, one down, the other returns no posters | the failing server's name | "Den and Attic": the pill counts the server that answered too, as today | the card says "Plex"; the pill already says this |
+| N6 | one named and one unnamed Jellyfin, both down | "Den" and "Jellyfin", once each | "Den and Jellyfin" | same |
+| N7 | a server that answers with an error (timeout, refused sign-in, HTTP error, unreadable reply) | the same rule: the type's name in the message becomes the server's name | as N1 to N6 where the pill shows | "Plex" |
+| N8 | a message that names no type ("That library item no longer exists."), or advice about an empty selection | unchanged when one server fails; when several fail, the name goes in front of it, as now | — | same |
+| N9 | TMDB | "TMDB", also when an old server name is still stored | "TMDB" | same |
+| N10 | three servers, "Den", "Den" and "Attic", all down | Den, then Attic, once each | "Den and Attic", with "are" | with now playing on the card says Den twice; with it off the card follows the order of the chosen libraries; the pill already says this |
+| N11 | two servers named "Den", one down, the other returns no posters | "Den", once | "Den", with "is" | the card says the type; the pill says the type names |
+
+When the PIN is asked on the way back from the position tool:
+
+| # | Case | Right result | Today |
+|---|---|---|---|
+| P1 | no PIN saved; Done or Escape; kiosk mode off or on | the sheet comes back at once | same |
+| P2 | a PIN saved; Done; kiosk mode off or on | the prompt opens; the right PIN brings the sheet back with the new values, and Cancel on the sheet still restores the old ones | the sheet opens with no prompt |
+| P3 | a PIN saved; Escape | as P2 | as P2 |
+| P4 | the prompt is cancelled (its Cancel, or Escape) | the position tool is still on, with the bar, the values and focus on Done; the sheet stays closed; that Escape does not ask again | — |
+| P5 | a wrong PIN, or the PIN is locked | the prompt says so and stays, as everywhere else | — |
+| P6 | digits, arrows, `+`, `-` or Enter typed in the prompt | the poster does not move | — |
+| P7 | Done pressed twice | one prompt | — |
+| P8 | Open settings on a notice or a card while the tool is on, a PIN saved | one prompt, then the sheet; no second prompt | same |
+| P9 | a PIN set or removed in the sheet and not saved yet | the saved PIN decides, as for every other prompt | — |
+| P10 | the Allowed devices list was open before the tool | after the one PIN it is still open with its changes, and is not read again | no PIN |
+
+What the prompt's title says (it is also the dialog's accessible name; the note under the keypad does not change):
+
+| Asked by | Title |
+|---|---|
+| Settings by any route, and back from the position tool | Enter PIN to open Settings |
+| Diagnostics | Enter PIN to open Diagnostics |
+| Show allowed devices | Enter PIN to show the allowed devices |
+| Play now | Enter PIN to use Play now |
+| Show, for the token | Enter PIN to show the token |
+| Show, for the TMDB key | Enter PIN to show the TMDB key |
+| Export with the token | Enter PIN to export the token |
+| Import | Enter PIN to import settings |
+| Reset everything | Enter PIN to reset everything |
+| Turn off "unwatched only" | Enter PIN to change this setting |
+
+A request that comes while a prompt is open shares it, and the first one's words stay. Setting a new PIN ("New PIN", "Confirm the new PIN") does not change.
+
+- **Acceptance criteria:**
+  1. `test -f tests/settings.test.js && node --test --test-reporter=tap --test-name-pattern='the first server address is cleaned on load as the others are' tests/settings.test.js | grep -E '^ok [0-9]+ - the first server address is cleaned on load as the others are$'` — a table: for `"http://jf:8096 /"`, `"http://jf:8096 / /"`, `"http://jf:8096/ "`, `" http://jf:8096"` and `"http://jf:8096"`, `sanitize({ serverUrl }).serverUrl` is `"http://jf:8096"`, the same as `addressOf` and `cleanServer` give, and loading it again changes nothing; `""` and a value that is not text give `""`. Today the first gives `"http://jf:8096 "` and the second `"http://jf:8096 / "`.
+  2. `out=$(npm run test:e2e -- multi-server 2>&1); rc=$?; printf '%s\n' "$out" | tail -60; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (25|26|34|35|36|40|41|42|43|44) ' | sort -u | wc -l)" = 10` — cases 25, 26, 34, 35 and 36 now assert N1, N5 and N3 in place of today's words (26 also the pill of N5), and each prints exactly one `check` line, which starts with its number, as each new case does. New: **40** two servers named "Den" with now playing on: the card says "Could not reach Den" once (today twice). **41** one server named "Den" that refuses the sign-in: "Den rejected the token (unauthorised)." (today "Plex rejected …"), with no pill. **42** TMDB with an old `serverName` stored, down: "TMDB" in the card and the pill (a guard). **43** (N10) "Den", "Den" and "Attic" all down, Attic's library chosen first, with now playing on and then off: the card says "Could not reach Den" once and then "Could not reach Attic" once, and the pill "Den and Attic" (today Den twice, then Attic first). **44** (N11) two servers named "Den", one down and one with no posters: "Could not reach Den" once in the card and "Den" in the pill, no type name in either. Unchanged cases that guard the rest: **38** (N6, the pill and the limited card).
+  3. `test -f tests/kiosk.test.js && node --test --test-reporter=tap --test-name-pattern='the PIN prompt says what it is for' tests/kiosk.test.js | grep -E '^ok [0-9]+ - the PIN prompt says what it is for$'` — `verify` with words shows "Enter PIN to …"; with none, "Enter PIN"; a second request while it is open keeps the first words; the next prompt has its own words and not the last one's. Today the title is always "Enter PIN".
+  4. `out=$(npm run test:e2e -- kiosk play-now 2>&1); rc=$?; printf '%s\n' "$out" | tail -150; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (K1|K2|K3|K4|K5|K6|W1|W2|P6d) ' | sort -u | wc -l)" = 9` — each case prints exactly one `check` line, which starts with its number. In `kiosk.spec.mjs`: **K1** each route of the title table except Allowed devices and Play now opens a prompt with its title. **K2** the longest title fits: at 844x390 with rotation 270 the prompt is inside the viewport and nothing in it is cut off. **K3** P2 and P3, kiosk mode off and on (today the sheet opens with no prompt). **K4** P4, P5, P6 and P7; for P5, a wrong PIN: the prompt says so and stays, and the tool is still on behind it; the same when the PIN is locked. **K5** P8 and P9. **K6** P1, kiosk mode off and on (a guard). In `play-now.spec.mjs`: **W1** and **W2** the titles for Allowed devices and Play now. **P6d** changes to P10.
+  5. `npm run test:e2e -- position status jellyfin emby tmdb selection followups preset first-run settings-sheet`
+  6. `npm test`
+  7. `node scripts/check-precache.mjs`
+  8. `test -f tests/sources.test.js && out=$(node --test --test-reporter=tap tests/sources.test.js | sed -nE 's/^ok [0-9]+ - (a server name with a dollar sign is shown as written|every kind of failure names the server, not its type|a failure that names no server type keeps its words, with the name in front only when several fail)$/\1/p' | sort -u); printf '%s\n' "$out"; test "$(printf '%s\n' "$out" | grep -c .)" = 3` — three new cases. **Dollar sign:** servers named `A$&B` and `A$'B`, down: the message holds the name as written (today "APlexB" for the first). **Every kind (N7):** one server named "Den", a Plex and then a Jellyfin one, built as `js/main.js:96` builds it: for a timeout, an HTTP error, a reply that cannot be read and a refused sign-in, the error of the engine's `decide()` is the adapter's own message with "Den" in place of the type's name (today the type's name). **No type (N8), a guard:** two servers whose errors name no type (an XML reply in node, "Unexpected XML response."): "Den: …" and "Attic: …", as today; the same error from one server, named or not: its own words, nothing in front.
+  9. `test -f tests/reload.test.js && node --test --test-reporter=tap --test-name-pattern='a wanted reload waits while the PIN prompt of the position tool is open' tests/reload.test.js | grep -E '^ok [0-9]+ - a wanted reload waits while the PIN prompt of the position tool is open$'` — a guard: with a reload due, it waits while the tool is on and the prompt open, still waits when only one of the two is left, whichever it is, and goes once neither is.
+  10. scope: only the Output paths changed.
+- **Notes/hazards:** `addressOf` is not changed: it is idempotent since 2.4.3, and its table test stays. The comments above the rows at `tests/settings.test.js:981-996` say that the first address is kept with a trailing space; they become untrue and are corrected, and the rows' results stay. Hazard: a server's name is the household's own text: it is set as text, never as markup, and a name that holds `$&` or `$'` is shown as written (`named` uses `String.replace` with the name as the replacement, which reads those as patterns; criterion 8). N6's card is guarded by the case at `tests/sources.test.js:684` (one named and one unnamed server, both down), N8's advice about an empty selection by `tests/engine.test.js:1015`, and N9 by case 42; those two unit cases stay as they are. Hazard: N5 changes D165 4 and D179 3, and N1 and N3 change D183 1; those entries are not edited, the new ruling amends them. Hazard: the position tool listens for keys on `document` (`js/position.js:137`, `onKeyDown`), so keys typed in the prompt reach it unless it is told to ignore them; without that, Escape in the prompt asks again (P4) and the arrows move the poster (P6). Hazard: an automatic reload waits while the tool is on (D86) and must still wait while its prompt is open (criterion 9). The longest title was measured and fits (see the facts), so `css/app.css` should not be needed. Hazard: the Settings sheet's Test connection line keeps its own words. **The focus ring needs no code** (see the facts); it is closed in `release-2.5.3`.
+
+### 87. `release-2.5.3` — Version 2.5.3 and the docs
+- **Goal:** `VERSION` is 2.5.3, and README, Roadmap, the spec and the validation checklist describe it. No "What's new" notice: the marker stays at 2.5.0, as in 2.5.2 (D231 4).
+- **Requirements:** R-REL-1 · **Rulings:** D13, D79, D241 · **Mode:** afk · **Tags:** docs · **Blocked by:** `fade-fixes`, `flaky-tests`, `followup-fixes`
+- **Output:** `sw.js`, `js/main.js`, `package.json`, `package-lock.json`, `Roadmap.md`, `README.md`, `docs/spec.md`, `docs/validation/real-server-extended.md`
+- **Acceptance criteria:**
+  1. `grep -q "VERSION = '2.5.3'" sw.js && grep -q "VERSION = '2.5.3'" js/main.js && test "$(grep -c '"version": "2.5.3"' package.json package-lock.json | awk -F: '{s+=$2} END{print s}')" = 3`
+  2. `grep -qE '^## .*Done in 2\.5\.3' Roadmap.md && grep -q "WHATS_NEW_VERSION = '2.5.0'" js/main.js`
+  3. `test -f Roadmap.md && ! grep -qE '^- \*\*(.addressOf. is not idempotent|The fade-end fallback timer|Fit inside, then cover, during a fade|Two flaky tests|A single named server|A focus ring after a pointer click)' Roadmap.md && grep -q "Smart crop's focus rule" Roadmap.md && grep -q 'Backdrop art offline and on a Pi' Roadmap.md && grep -q 'real screen reader' Roadmap.md` (what is done is gone from the open lists; what is left stays; each "gone" pattern is tied to a line that starts `- **`, so the "Done in 2.5.3" part may quote the old words, but none of its lines starts with one of them in bold)
+  4. `grep -q '^Current version: \*\*2\.5\.3\*\*' docs/spec.md && grep -q '2\.5\.3' README.md && grep -q 'Enter PIN to' docs/spec.md && grep -q 'V1-N14' docs/validation/real-server-extended.md && grep -qF 'the outgoing poster keeps its own fit until its fade has ended' docs/spec.md && grep -qF 'every cached poster that matches is equally likely' docs/spec.md && grep -qF 'a server with a name is called by it' docs/spec.md && grep -qF 'Done and Escape ask for a saved PIN' docs/spec.md && grep -qF 'coming back from the position tool' README.md` (the last five are the wording the docs must use, see the Notes)
+  5. `npm test && npm run test:e2e && node scripts/check-precache.mjs` (once, by the conductor, after the memory gate)
+  6. scope: only the Output paths changed.
+  7. narrated: keep-docs-current over `db7fbb68..HEAD` inside the phase; the anchored documentation review APPROVE on disk.
+- **Notes/hazards:** The docs that change: `docs/spec.md` R-FILL-3 (the end of the fade, the outgoing poster's fit), R-SEL-1 (offline, every matching poster is equally likely), the server list part of R-SRC-4 (`docs/spec.md:404`, the names), R-KIOSK-1 (the prompt's words) and R-SET-5 (Done and Escape ask for a saved PIN), and a traceability row; README "The PIN" (`README.md:367`: add coming back from the position tool). Each uses this wording, word for word, which criterion 4 looks for: R-FILL-3 "the outgoing poster keeps its own fit until its fade has ended"; R-SEL-1 "every cached poster that matches is equally likely"; R-SRC-4 "a server with a name is called by it"; R-SET-5 "Done and Escape ask for a saved PIN"; README "coming back from the position tool". Row **V1-N14 (verify)**, in section N: on a real slow device, with Gap fill on and posters of different shapes, no band snaps to black and no outgoing poster jumps during the cross-fade. The Roadmap's "Done in 2.5.3" says that the `addressOf` and focus ring entries were closed because the code already did it. "2.5.3" is on its branch, not on `main`, until the owner says so. No tag, GitHub release, pull request or merge (D13, D79).
+
+### Run 15 (2.5.3) graph, tags and ports
+
+| Phase | Blocked by | Tags | Builder ports |
+|---|---|---|---|
+| `fade-fixes` | `flaky-tests` (order only) | ui | 18500/18821 |
+| `flaky-tests` (first, alone) | — | — | 18510/18831 (no browser run) |
+| `followup-fixes` | `flaky-tests` (order only) | ui | 18520/18841 |
+| `release-2.5.3` | `fade-fixes`, `flaky-tests`, `followup-fixes` | docs | 18530/18851 |
+
+The `node --test … | grep -E` criteria print the `ok` line and must not use `grep -q`, which closes the pipe while node still writes. A criterion of that form fails when the named case is missing, fails or is skipped. The named cases are top-level `test(...)` calls, not inside a `describe`, whose `ok` line is indented and would not match. The browser criteria count distinct case numbers (`sort -u`), so two lines for one case cannot stand in for a missing one. `closer forms` cannot read this plan's phase headings, so each phase's pre-flight runs its commands on today's tree instead. The browser criteria take longer than two minutes on the devbox (`gap-fill` 102 s, `fill smoke display-decode position` 266 s, `kiosk play-now` 137 s, criterion 5 of `followup-fixes` 682 s), and `tests/e2e/run.mjs` stops a single spec at 180 s (`E2E_SPEC_TIMEOUT`).
+
+The conductor holds the order: `flaky-tests` is built and verified first, alone; `fade-fixes` and `followup-fixes` start after its criterion 3 has run for the last time. Those two share no Output path and may run together, each in its own worktree. None of the three edits `docs/spec.md`, `README.md` or `Roadmap.md`; `release-2.5.3` does it for all. Criterion 3 of `flaky-tests` loads every CPU, so no browser suite runs beside it. Reviewers get 18600/18921 and 18610/18931, the conductor 18700/19021. (A mock Plex port also takes the ports 1000 and 2000 above it, `tests/e2e/lib.mjs:27-28`.)
+
+### Rulings the owner has not seen
+
+Each is the recommended choice under D241; he may overturn any of them.
+
+1. **A late fade is waited for with no upper limit** (E2). A limit would bring the snap to black back on a slower device.
+2. **When the fade's end is missed, the band is handed back at most 500 ms later** (E3), the margin the app has now.
+3. **The outgoing poster keeps its own fit until it is gone** (T1, T2), except when Poster fit or Gap fill itself is changed (T6), so a live preview still shows at once.
+4. **Under reduced motion the band still fades, as today** (E9). Stopping that too would be a new behaviour nobody asked for.
+5. **Offline posters are drawn evenly.** The uneven draw was a fault, not a setting.
+6. **A named server is called by its name everywhere a failure is told, also in a household of one** (N1, N3, N5; amends D165 4, D179 3 and D183 1). With two servers, "Could not reach Plex" does not say which one.
+7. **Servers that share a name are called by that name, once** (N3; amends D183 1). It is the name the household gave them.
+8. **Done and Escape in the position tool ask for a saved PIN, every time** (P2, P3; changes what case P6d pinned). The tool can be left on for hours, and one press then opened Settings. The cost is one more PIN after placing a poster.
+9. **Cancelling that prompt goes back to the tool** (P4), so no placement is lost.
+10. **Every PIN prompt says what it is for**, not only the two on the Roadmap; the words are in the title table.
+11. **The focus ring entry is closed with no code**: the control that Open settings focuses today has its ring.
+12. **The helper's look at `/proc` is not made faster.** Its answers are right; only the tests were too strict about time.
+13. **When no fade runs, the band is handed back at most 500 ms after the app has looked** (E10, E11), the first look at `crossfadeMs` + 500 ms at the latest, with the cross-fade time in force when the fade-out began. So a cancelled fade never holds a band for good.
+14. **Changing Poster fit or Gap fill during a fade gives each poster the new setting's result for its own shape** (T6). Any other setting that lays out again leaves each poster its own fit (T5).
+15. **Names are told once each, in the order of the server list, and which servers are counted stays as it is** (N10, N11). So the pill can name a server that answered (N5).
+16. **The outgoing poster's image stays until its own fade has ended** (O1; the owner's lists did not have it). It is the band's fault with a shorter margin.
+17. **"Equally often" holds among the posters that can be drawn.** A missing image does not make another poster more likely.
+18. **The helper test that makes four looks at `/proc` gets 60 s** in place of 15 s. The limit guards against a hang, not against a slow host.
+
+Out of scope for run 15's 2.5.3 (D241): a check with a real screen reader (hands-on, stays with the owner); Smart crop's focus rule on real posters; the backdrop in the offline cache (2.9.0); a gentler reduced-motion rule for the gap fill; a focus ring on buttons that are focused by the app after a click elsewhere in the sheet, such as Position poster after Done; the kiosk `marquee`.
+
+### Conductor's additions to the 2.5.3 section (D242)
+
+- `flaky-tests`: the case near `tests/device-helper.test.js:612` also makes real looks at `/proc` and checks a time of 3000 ms. The rule of cause 2 holds for it as for every case in that file: a time bound there guards against a hang and does not measure speed, so it leaves room for the looks (at least 60 s where real looks are made). Criterion 3 runs the whole file and must be 0 of 20.
+- `release-2.5.3`: the Roadmap's open entry "Allowed devices and Play now" keeps only "a check with a real screen reader"; its two finished items (the PIN prompt's words; Settings from the position tool) leave the open list. `test -f Roadmap.md && ! grep -qE 'the PIN prompt does not say what it is for|resumes without the PIN' Roadmap.md` is part of its criterion 3.
