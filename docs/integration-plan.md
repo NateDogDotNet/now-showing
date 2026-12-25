@@ -1886,6 +1886,20 @@ When the outgoing poster's image goes (the rule of the band, on the outgoing lay
   5. scope: only the Output paths changed.
 - **Notes/hazards:** Hazard: no case may wait on real time. Use the page's fake clock (`clock` in `withApp`, then `page.clock.pauseAt` before the change and `runFor`) and pause the fades with `document.getAnimations()`; the fake clock does not move CSS transitions. `clock.install` alone lets the clock run on. Hazard: `css/app.css` is not in Output and is not needed: a `--poster-fit` set on a layer itself wins over its box's. Hazard: case 15's hold on the 6500 ms timer must still work or become needless; the case itself stays. Hazard: the box is shared too, and `closeGap` can grow it by a few pixels for the incoming poster (`js/layout.js:161-164`); that small move is not part of this phase, so case 49 uses posters for which the box does not change (924 px wide in both, in the probe). Hazard: a layer's image is a Blob URL that is released with it (`js/display.js:515-525`): O1 delays the release, it does not drop it. A real slow device is **(verify)**, a row for `release-2.5.3`.
 
+### 84b. `fade-watch-fix` — The fade watch must not slow or hang a page whose clock is driven (D245)
+- **Goal:** After `fade-fixes` landed (00c1504b), `jellyfin` case 14 no longer finishes: alone it took 115 s at 4e51fea1 and was cut off at 200 s at 00c1504b, on a quiet host (`E2E_JELLYFIN_ONLY='^14 ' E2E_SPEC_TIMEOUT=200 node tests/e2e/run.mjs jellyfin`). The case rotates cached posters twenty times with `page.clock.runFor(361_000)` between them. The cause is found and stated with evidence, and fixed where it lies. If a watch of `afterFade` can stay alive after its fade is over, or go on looking for a node that no longer fades, that is an app fault and is fixed in `js/display.js` with a case that pins it.
+- **Requirements:** R-FILL-3 · **Rulings:** D242 1 to 3, D243, D245 · **Mode:** afk · **Tags:** ui · **Blocked by:** `fade-fixes`
+- **Output:** `js/display.js`, `tests/e2e/gap-fade.spec.mjs`; `tests/e2e/jellyfin.spec.mjs` only if the cause is shown to lie in the case itself and not in the app, with the reason in the hand-back
+- **Acceptance criteria:**
+  1. `s=$(date +%s); E2E_JELLYFIN_ONLY='^14 ' node tests/e2e/run.mjs jellyfin; rc=$?; t=$(( $(date +%s) - s )); echo "secs $t"; test $rc -eq 0 && test $t -le 140` (case 14 alone passes, in no more than 140 s: its time before `fade-fixes` plus a fifth)
+  2. `npm run test:e2e -- jellyfin` (the whole spec, under the runner's default limit)
+  3. `out=$(npm run test:e2e -- gap-fade 2>&1); rc=$?; printf '%s\n' "$out" | tail -60; test $rc -eq 0 && test "$(printf '%s\n' "$out" | grep -oE '^  ok  (46|47|48|49|50|51|52|53|54|55|56) ' | sort -u | wc -l)" = 11` — the ten cases of `fade-fixes` and a new case **56** that pins the cause: its input, the right result and what the code of 00c1504b does are written in the hand-back and in the case's comment.
+  4. `npm run test:e2e -- gap-fill fill smoke display-decode position emby tmdb selection followups`
+  5. `npm test`
+  6. `node scripts/check-precache.mjs`
+  7. scope: only the Output paths changed.
+- **Notes/hazards:** Every row of the E, T and O tables of phase 84 still holds: a running fade is waited for with no upper limit, a missed end is noticed within the stated margins. Hazard: a "fix" that only shortens the case (a smaller `runFor`, fewer rotations, `crossfadeMs` 0) without a shown cause is not accepted. Hazard: no case waits on real time.
+
 ### 85. `flaky-tests` — Two tests that failed by chance or by load, and an uneven offline draw
 - **Goal:** both tests pass every time on a loaded host, and an offline display draws every cached poster that can be drawn equally often.
 - **Requirements:** R-SEL-1 (the offline draw) · **Rulings:** D107 ruling 4, D241 · **Mode:** afk · **Tags:** — · **Blocked by:** —
@@ -1987,7 +2001,8 @@ A request that comes while a prompt is open shares it, and the first one's words
 | `fade-fixes` | `flaky-tests` (order only) | ui | 18500/18821 |
 | `flaky-tests` (first, alone) | — | — | 18510/18831 (no browser run) |
 | `followup-fixes` | `flaky-tests` (order only) | ui | 18520/18841 |
-| `release-2.5.3` | `fade-fixes`, `flaky-tests`, `followup-fixes` | docs | 18530/18851 |
+| `fade-watch-fix` (D245) | `fade-fixes` | ui | 18500/18821 |
+| `release-2.5.3` | `fade-fixes`, `fade-watch-fix`, `flaky-tests`, `followup-fixes` | docs | 18530/18851 |
 
 The `node --test … | grep -E` criteria print the `ok` line and must not use `grep -q`, which closes the pipe while node still writes. A criterion of that form fails when the named case is missing, fails or is skipped. The named cases are top-level `test(...)` calls, not inside a `describe`, whose `ok` line is indented and would not match. The browser criteria count distinct case numbers (`sort -u`), so two lines for one case cannot stand in for a missing one. `closer forms` cannot read this plan's phase headings, so each phase's pre-flight runs its commands on today's tree instead. The browser criteria take longer than two minutes on the devbox (`gap-fill` 102 s, `fill smoke display-decode position` 266 s, `kiosk play-now` 137 s, criterion 5 of `followup-fixes` 682 s), and `tests/e2e/run.mjs` stops a single spec at 180 s (`E2E_SPEC_TIMEOUT`).
 
