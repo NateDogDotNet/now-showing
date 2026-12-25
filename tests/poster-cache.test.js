@@ -296,7 +296,7 @@ test('random() with a limit still honours excludeKey and returns the blob', asyn
   assert.equal(hit.poster.contentRating, 'PG');
   assert.equal(await hit.blob.text(), 'b2');
   // only one allowed entry and it is the excluded one: it is still the only choice (the same rule as without a limit)
-  assert.equal((await pc.random('2', 'G'))?.poster.ratingKey, '1');
+  assert.equal((await pc.random('1', 'G'))?.poster.ratingKey, '1');
 });
 
 // D73 (review finding 1): a now-playing episode is keyed by its show, but its own rating is not the show's.
@@ -841,4 +841,58 @@ test('a thumb that merely contains the prefix is not art', async () => {
   await pc.put(poster(1, '/x/tmdb-art:movie:1:textless'), blob('a'), size(600));
   clock.t += 5 * LIFE;
   assert.ok(await pc.lookup(poster(1, '/x/tmdb-art:movie:1:textless'), size(600)));
+});
+
+// ---- the offline draw is fair: every entry that can be drawn comes up equally often (D242) ----
+
+/** A seeded generator (mulberry32) in place of Math.random, so the counts are the same on every run. */
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), a | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('random() draws every entry equally often', async (t) => {
+  t.mock.method(Math, 'random', seeded(1)); // the test runner restores it when the case ends, passed or failed
+  const counts = async (pc, excludeKey) => {
+    const by = new Map();
+    for (let i = 0; i < 4000; i++) {
+      const key = (await pc.random(excludeKey)).poster.ratingKey;
+      by.set(key, (by.get(key) ?? 0) + 1);
+    }
+    return by;
+  };
+  const even = (by, keys) => {
+    const said = JSON.stringify(Object.fromEntries(by));
+    assert.deepEqual([...by.keys()].sort(), keys, said);
+    for (const n of by.values()) assert.ok(n >= 880 && n <= 1120, said); // 1000 each is expected
+  };
+
+  even(await counts(await filled(['G', 'G', 'G', 'G'])), ['1', '2', '3', '4']);
+
+  // Six entries: the second is excluded and the fourth has lost its stored image. Neither is drawn, and neither favours a neighbour.
+  const f = fakeCaches();
+  const pc = createPosterCache({ storage: memoryStorage(), caches: f.caches });
+  for (let i = 1; i <= 6; i++) await pc.put(poster(i), blob(), size(600));
+  f.store.delete('http://localhost/__posters__/4');
+  even(await counts(pc, '2'), ['1', '3', '5', '6']);
+});
+
+test('random() tries each entry once and returns null when every stored image is missing', async () => {
+  const f = fakeCaches();
+  const pc = createPosterCache({ storage: memoryStorage(), caches: f.caches });
+  for (let i = 1; i <= 4; i++) await pc.put(poster(i), blob(), size(600));
+  f.store.clear();
+  const cache = await f.caches.open();
+  const match = cache.match;
+  cache.match = async (url) => {
+    assert.ok(f.calls.match < 4, 'an entry was tried a second time'); // without this a draw that keeps tried entries would never end
+    return match(url);
+  };
+  assert.equal(await pc.random(), null);
+  assert.equal(f.calls.match, 4);
 });
