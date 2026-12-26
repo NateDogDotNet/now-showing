@@ -1608,3 +1608,7 @@ Decisions that bind the integration plan (`docs/integration-plan.md`) and spec (
 ## Conductor ruling under D44 and D241 — 2026-12-26 (a builder's question on `info-captions`): D256
 
 - **D256 "Starring" leads every cast line (Q28).** Row I2 of `info-captions` said "Starring A, B and C; two names A and B; one name alone", which leaves open whether the word also leads one or two names. It does: "Starring A and B", "Starring A". A bare name at the foot of a poster reads as a tagline or a title. Ruling made by the conductor alone under D44 and D241; listed for the owner at the close.
+
+## Conductor ruling under D44 and D241 — 2026-12-26 (`qr-code`, the whole suite after D255): D257
+
+- **D257 D255 4 is withdrawn in part: no minute's pause on the identifier read.** D255 4 said a failed read of the Plex server identifier is tried again "not more often than once a minute". Case 11 of `tests/e2e/marquee-core.spec.mjs` (phase 88, landed and reviewed) already pins the older and better rule: a failed read holds nothing back and is made again at the next poster. The whole suite on the D255 build failed that case. The older rule stands: the read is made again at the next poster, with no pause; one read answers every poster once it has succeeded. What D255 4 adds stays only for a poster that has no next one: while a pinned poster stays up without its identifier, the overlay asks again about a minute later, and it leaves no timer when no code is wanted. Ruling made by the conductor alone under D44 and D241; listed for the owner at the close.
