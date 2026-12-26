@@ -1,1 +1,35 @@
-/* info-caption (2.6): filled by its own phase. Linked after app.css, in the order captions, info-caption, transitions, qr. */
+/* info-caption (2.6, R-CAP-2): the tagline, cast or score at the foot of the poster window. js/info-caption.js sets left, width and top, and
+   leaves the element hidden and empty when there is nothing to say. Linked after app.css, in the order captions, info-caption, transitions, qr. */
+/* Positioned, and after the poster layers in the box, so a poster that moves in a transition goes under it. No transition of its own. */
+#info-caption {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0.6em 0;
+  /* A soft band, clear at its top and bottom edges so no box shows, and darker nowhere than the title card's. */
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.72) 30%, rgba(0, 0, 0, 0.72) 70%, transparent);
+  color: rgb(222, 216, 204); /* a warm ivory, relative luminance 0.69: under 0.75 for an OLED panel */
+  font-size: clamp(14px, 2.2vmin, 30px); /* never below the title card's smallest */
+  font-weight: 500;
+  font-variant-numeric: lining-nums tabular-nums;
+  line-height: 1.35;
+  text-align: center;
+  text-shadow: 0 2px 6px #000, 0 0 2px #000;
+  pointer-events: none;
+  user-select: none;
+}
+/* A tagline is set as it is on a one-sheet. */
+#info-caption[data-mode="tagline"] {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  font-weight: 400;
+}
+/* At most two lines, then "…". The side room is the title card's. */
+#info-caption > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  margin: 0 8%;
+}
