@@ -2265,7 +2265,7 @@ Which frame is in force, first match wins. Rows F1 and F2 are left for `marquee-
 ### 90. `marquee-captions` — Now Showing, Now Playing, Coming Soon
 - **Goal:** the frame's sign says whether the poster is showing, playing or coming, and the frame itself can follow that.
 - **Requirements:** R-CAP-1 (new), R-FRM-6 · **Rulings:** D54, D241 · **Mode:** afk · **Tags:** ui · **Blocked by:** `frame-styles`
-- **Output:** `js/captions.js`, `js/frame-choice.js`, `css/captions.css`, `tests/captions.test.js` (new), `tests/frame-choice.test.js`, `tests/e2e/captions.spec.mjs` (new)
+- **Output:** `js/captions.js`, `js/frame-choice.js`, `css/captions.css`, `tests/captions.test.js` (new), `tests/frame-choice.test.js`, `tests/e2e/captions.spec.mjs` (new), `js/main.js` (D254 1 only: a session ends in the task in which the limit in force starts to hide its title)
 
 `js/captions.js` exports, for later phases and releases:
 - `captionKind({ poster, session, settings, date, occasionOf })` (it does not read `settings.captions`: the caption and the frame per source are two settings) gives `'playing'`, `'occasion'`, `'soon'`, `'showing'`, or null with no poster. `occasionOf` defaults to the one of `js/on-this-day.js`; a test hands in its own.
@@ -2307,12 +2307,14 @@ How it is drawn:
 | # | Case | Right result |
 |---|---|---|
 | L1 | any style with a place | one line, centred in the caption box, wholly inside it, in the style's `ink` and `font`, starting at the style's `size`; the plate covers the whole box, behind the words |
-| L2 | the text is too wide | the size goes down as far as needed, but not below 60 % |
+| L2 | the text is too wide | the size goes down as far as needed, but not below 60 %; a line with a player's name not below 50 % (D254 2) |
 | L3 | still too wide at 60 % | only the player's name is shortened, with "…"; NOW PLAYING IN stays whole |
 | L4 | display rotation 0, 90, 180, 270, and pixel shift | the caption is part of the stage and turns and moves with the frame |
 | L5 | frame brightness, night dim | as the frame (phase 88) |
 | L6 | OLED | the limits of the ink and the plate are X1, X2 and X4 of `frame-styles`, which owns the colours; this phase only reads them |
-| L7 | too wide at 60 % after L3 | no caption and no plate, as M15 |
+| L7 | too wide at the floor after L3 | no caption and no plate, as M15 |
+| L8 | the limit in force starts to hide the title of the session, at a slot boundary or by a Save, while its poster stays up by a pin (D254 1) | the session ends in that task, before anything the Save waits for: no player's name, no NOW PLAYING and no frame for what is playing from then on, and the "Playing in" label goes with them; a numbered case of `captions.spec.mjs` pins the boundary |
+| L9 | the occasion rule throws (D254 3) | the frame and the caption are chosen as if there were no occasion; posters go on |
 
 - **Acceptance criteria:**
   1. `test -f tests/captions.test.js && out=$(node --test --test-reporter=tap tests/captions.test.js | sed -nE 's/^ok [0-9]+ - (the caption follows the poster and the first rule that fits wins|the caption stops saying Now Playing when playback is no longer known|Coming Soon counts days in local time and stops with a clock that is not set|TMDB titles are Coming Soon by date only|a caption shrinks to 60 percent and then only the player name is shortened|every fixed caption fits every built-in style and a text that cannot fit is not shown)$/\1/p' | sort -u); printf '%s\n' "$out"; test "$(printf '%s\n' "$out" | grep -c .)" = 6` — the first is a table over M1 to M7, M9, M11, M13, M14 and M18; M2 uses a stand-in `occasionOf`. Wrong builds: `source` alone decides M1 (fails M8); any session that is not null decides it (M18: poster A with the session of B gives B's player); a release date of today is Coming Soon (M13). Third: added 13 days and 23 hours ago with 14: COMING SOON, and 14 days ago: NOW SHOWING; `comingSoonDays` 0 with a title added a minute ago, and one with an `addedAt` an hour ahead: NOW SHOWING; wrong: COMING SOON for the second, from "less than 0 days before now". Fifth: L2 and L3 with a `measure` of 10 px a character at size 20. Sixth: every style of `FRAMES` with a caption box, by each text of X3, starting at the style's `size` with a `measure` of 0.8 em a character: never null and the text whole; and NOW PLAYING IN with a player in a box 100 px wide gives null (L7); wrong: a caption at 60 % that runs over the box.
