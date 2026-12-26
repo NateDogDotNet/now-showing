@@ -19,6 +19,8 @@ const seedFor = (rotation, extra = {}) => (app) => ({
   rotation,
   pixelShift: true,
   pixelShiftMinutes: 3,
+  // A pixel-shift step waits for a running transition (R9 of 2.6); this spec must not race a rotation's fade.
+  rotateSeconds: 3600,
   ...extra,
 });
 
