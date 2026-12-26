@@ -438,3 +438,37 @@ test('the episode session names its series\' backdrop (Parent*) and a tag of its
     await post('/__mock/jellyfin-sessions?kind=none');
   }
 });
+
+test('the Jellyfin mock serves the 2.6 fields', async () => {
+  const all = (await movies()).Items;
+  all.forEach((m) => {
+    const n = Number(m.Id.slice(1));
+    assert.equal(m.DateCreated, new Date(Date.UTC(2026, 0, 1, 12) + n * 86_400_000).toISOString().replace('.000Z', '.0000000Z'), m.Name);
+    assert.match(m.PremiereDate, /^\d{4}-\d{2}-\d{2}T00:00:00\.0000000Z$/, m.Name);
+  });
+  const velvet = all.find((m) => m.Name === 'Velvet Curtain');
+  assert.equal(velvet.PremiereDate.slice(0, 10), '1972-05-19');
+  assert.equal(typeof velvet.Taglines[0], 'string');
+  assert.ok(velvet.People.filter((p) => p.Type === 'Actor').length >= 3 && velvet.People.some((p) => p.Type === 'Director'));
+  assert.equal(typeof velvet.CriticRating, 'number');
+
+  const read = async (query) => {
+    await post(`/__mock/jellyfin-sessions?${query}`);
+    const session = (await get('/Sessions')).body[0];
+    const ids = [session.NowPlayingItem.Id, session.NowPlayingItem.SeriesId].join(',');
+    return (await items(`Ids=${ids}&Recursive=true`)).Items;
+  };
+  assert.deepEqual(await read('kind=episode'), [], 'without series=1 neither is listed');
+  const listed = await read('kind=episode&series=1');
+  const episode = listed.find((i) => i.Type === 'Episode');
+  const series = listed.find((i) => i.Type === 'Series');
+  for (const key of ['CriticRating', 'CommunityRating']) {
+    assert.equal(typeof series[key], 'number', key);
+    assert.notEqual(series[key], episode[key], key);
+  }
+  assert.match(series.ProviderIds.Tmdb, /^\d+$/);
+  assert.notEqual(series.ProviderIds.Tmdb, episode.ProviderIds.Tmdb);
+  assert.equal((await items('Recursive=true&IncludeItemTypes=Episode,Series')).Items.length, 0, 'they are listed by their ids only');
+  assert.deepEqual(await read('kind=episode'), [], 'a later session without series=1 is as before');
+  await post('/__mock/jellyfin-sessions?kind=none');
+});

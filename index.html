@@ -16,6 +16,10 @@
   <link rel="icon" href="assets/icons/icon-192.png" type="image/png" sizes="192x192" />
   <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="css/app.css" />
+  <link rel="stylesheet" href="css/captions.css" />
+  <link rel="stylesheet" href="css/info-caption.css" />
+  <link rel="stylesheet" href="css/transitions.css" />
+  <link rel="stylesheet" href="css/qr.css" />
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -51,8 +55,11 @@
         <div id="title-card" class="title-card" hidden></div>
         <div id="player-label" class="player-label" hidden></div>
         <div id="progress" class="progress" aria-hidden="true" hidden></div>
+        <div id="info-caption" hidden></div>
+        <div id="qr" hidden></div>
       </div>
       <img id="frame" class="frame" alt="" />
+      <div id="caption" hidden></div>
       <aside id="info-panel" class="info-panel" hidden>
         <div class="info-body">
           <h2 id="info-title" class="info-title"></h2>
@@ -380,6 +387,14 @@
             <span class="input-row"><input name="noRepeatDays" type="number" min="0" max="30" step="1" aria-describedby="weighting-help" /> <span class="muted">days (0 = off)</span></span>
           </label>
           <p id="weighting-help" class="muted small">A favoured title is drawn more often, never certain, and favouring a title never lets in one that the household limit, a time slot or the poster selection leaves out. “Unwatched titles first” changes nothing while “unwatched only” above is ticked, because no watched title is in the pool. The days apply to this display only, and are remembered across reloads. When every title was shown within the days, the one shown longest ago comes back. Both apply when you press Save.</p>
+          <label>On this day
+            <select name="onThisDay" aria-describedby="on-this-day-help">
+              <option value="off">Off</option>
+              <option value="all">Every anniversary</option>
+              <option value="round">Round anniversaries only</option>
+            </select>
+          </label>
+          <p id="on-this-day-help" class="muted small">Turn on the caption on the marquee to see why such a title is shown. Only the titles in the loaded poster pool are looked at, so a title outside the pool size is missed.</p>
           <div class="pinned">
             <span>Pinned poster: <strong id="pinned-title">none</strong></span>
             <button type="button" class="btn small" id="unpin-btn" hidden>Unpin</button>
@@ -457,8 +472,47 @@
             <label>Random pool: top-rated
               <span class="input-row"><input name="randomPoolSize" type="number" min="1" max="1000" step="1" /> <span class="muted">titles</span></span>
             </label>
-            <label>Cross-fade
+            <label>Transition
+              <select name="transition">
+                <option value="crossfade">Cross-fade</option>
+                <option value="cut">Cut</option>
+                <option value="fadeblack">Fade through black</option>
+                <option value="slide">Slide</option>
+                <option value="push">Push</option>
+                <option value="zoom">Zoom</option>
+                <option value="random">Random</option>
+              </select>
+            </label>
+            <label>Transition length
               <span class="input-row"><input name="crossfadeMs" type="number" min="0" max="10000" step="100" /> <span class="muted">ms</span></span>
+            </label>
+            <div id="transition-mix-row" role="group" aria-labelledby="transition-mix-label" hidden>
+              <span id="transition-mix-label" class="field-label">Styles to choose between</span>
+              <ul class="pick-list pick-row">
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="crossfade" /> Cross-fade</label></li>
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="cut" /> Cut</label></li>
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="fadeblack" /> Fade through black</label></li>
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="slide" /> Slide</label></li>
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="push" /> Push</label></li>
+                <li><label class="check"><input name="transitionMix" type="checkbox" value="zoom" /> Zoom</label></li>
+              </ul>
+            </div>
+            <label>Transition easing
+              <select name="transitionEasing">
+                <option value="ease">Ease</option>
+                <option value="linear">Linear</option>
+                <option value="ease-in">Ease in</option>
+                <option value="ease-out">Ease out</option>
+                <option value="ease-in-out">Ease in and out</option>
+              </select>
+            </label>
+            <label id="transition-direction-row" hidden>Posters move
+              <select name="transitionDirection">
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+                <option value="up">Up</option>
+                <option value="down">Down</option>
+              </select>
             </label>
           </details>
         </fieldset>
@@ -471,6 +525,40 @@
           <label id="custom-frame-row" hidden>Custom frame image URL
             <input name="customFrameUrl" type="text" placeholder="frames/my-frame.png" spellcheck="false" />
           </label>
+          <label>Change the frame
+            <select name="frameRotation">
+              <option value="off">Never</option>
+              <option value="daily">Every day</option>
+              <option value="weekly">Every week</option>
+            </select>
+          </label>
+          <div role="group" aria-labelledby="frame-rotation-label">
+            <span id="frame-rotation-label" class="field-label">Frames to rotate through</span>
+            <ul id="frame-rotation-list" class="pick-list"></ul>
+          </div>
+          <label class="check"><input name="captions" type="checkbox" /> Caption on the marquee</label>
+          <label class="check"><input name="captionPlayer" type="checkbox" /> Say which player</label>
+          <label>Coming soon: days ahead for an added title (0 = never)
+            <input name="comingSoonDays" type="number" min="0" max="60" step="1" />
+          </label>
+          <label>Frame while something plays
+            <select name="frameNowPlaying"></select>
+          </label>
+          <label>Frame for a title coming soon
+            <select name="frameComingSoon"></select>
+          </label>
+          <label>Line under the poster
+            <select name="infoCaption" aria-describedby="info-caption-help">
+              <option value="none">None</option>
+              <option value="tagline">Tagline</option>
+              <option value="cast">Cast</option>
+              <option value="score">Score</option>
+            </select>
+          </label>
+          <p id="info-caption-help" class="muted small">TMDB gives no cast, so a TMDB title shows no line when the cast is chosen.</p>
+          <label class="check"><input name="showQr" type="checkbox" aria-describedby="qr-help" /> Show a QR code for the poster</label>
+          <label class="check"><input name="qrAllowLan" type="checkbox" /> Allow the code to hold a home network address</label>
+          <p id="qr-help" class="muted small">For a Plex title the code names your server by its identifier; it never holds your sign-in. On a small frame window the code is not shown.</p>
           <label>Poster fit
             <select name="posterFit">
               <option value="cover">Fill window (crop edges)</option>
@@ -612,6 +700,7 @@
           <legend>Kiosk</legend>
           <label class="check"><input name="kioskMode" type="checkbox" /> Hide the controls (kiosk mode)</label>
           <label class="check"><input name="disableShortcuts" type="checkbox" /> Ignore the keyboard shortcuts</label>
+          <label class="check"><input name="qrInKiosk" type="checkbox" /> Show the QR code in kiosk mode</label>
           <p class="muted small">In kiosk mode the controls never appear on a touch, click or key press. Hold a finger or the mouse in the bottom-right corner for 3 seconds, or hold Enter for 3 seconds, to show them for 15 seconds.</p>
           <div class="pinned">
             <span>Settings PIN: <strong id="pin-status">not set</strong></span>

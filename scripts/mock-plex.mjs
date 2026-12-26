@@ -37,6 +37,8 @@
 //   POST /__mock/player-fail?mode=player      make the forward fail: mode=player (the player cannot be reached: the server answers 404, a (verify) status), mode=server (the server has a problem: it answers 503),
 //                                             mode=auth (the server refuses the sign-in: 401); mode=reset (the player receives the command and is recorded, and then the connection to the page is cut with no answer); mode=none (or no mode) is normal again
 //   POST /__mock/offset?ratingKey=3&viewOffset=600000   give a title a saved position in ms (0 removes it); every endpoint that lists the title carries `viewOffset`
+//   POST /__mock/release?ratingKey=3&date=2030-01-02   one title's release date (`originallyAvailableAt`) from now on
+//   POST /__mock/added?ratingKey=3&at=1900000000        one title's added date (`addedAt`, seconds since 1970) from now on
 //   POST /__mock/kind?ratingKey=3&type=show   the title is listed with that type (show, season, ...) instead of movie, as Plex lists other kinds of item
 //   POST /__mock/episode?ratingKey=3          the title is listed as an episode whose series is that title (type episode, its own key 500 + the series key, the series' title
 //                                             and key as grandparent*, as Plex sends them); /library/metadata/<own key> answers it
@@ -59,7 +61,8 @@
 //                                             both (an unwatched title carries neither); unwatched=1 is not affected, only /__mock/empty is
 //
 // Libraries: 1 Movies (the 8 titles below), 2 Music (type artist, no /all), 3 Kids Movies (5 invented titles, keys 9-13). Every movie
-// carries Genre [{id, tag, filter}], audienceRating and originallyAvailableAt; some carry viewCount and lastViewedAt (watched).
+// carries Genre [{id, tag, filter}], audienceRating, originallyAvailableAt, rating and addedAt, and every title but title 8 a tagline and Role (cast);
+// some carry viewCount and lastViewedAt (watched).
 // /library/sections/<1|3>/all also honours genre=<id or tag>[,<id or tag>] (a comma list is OR) and studio=<name>[,<name>] (OR, by name, any case); /genre lists the library's genres
 // and /studio the studios of its titles. Every title but title 8 carries one `studio` (Pixar, A24 or Mock Pictures; a (verify) shape: Plex stores one studio per title);
 // /library/sections/1/collections and /library/collections/<id>/children serve one regular and one smart collection;
@@ -134,6 +137,12 @@ const TMDB_IDS = { 1: '1001', 2: '1002', 4: '1004', 9: '1009', 10: '1010' };
 // real server. A request for it goes through the same photo transcoder as a poster (url=<art path>) and is answered with a bright SVG, never the poster's.
 const WITH_ART = new Set([1, 3, 4, 5, 7, 9, 10, 11]);
 
+// The 2.6 fields. Added date of title n: 2026-01-01 12:00 UTC plus n days (seconds, as Plex sends `addedAt`). Title 8 has no tagline and no cast; title 3 has four
+// names, so an adapter's limit of three is seen. (verify) The `tagline` and `Role` shapes are not confirmed against a real server.
+const addedAt = (n) => Date.UTC(2026, 0, 1, 12) / 1000 + n * 86_400;
+const tagline = (title) => `${title}: one night only.`;
+const cast = (n) => (n === 3 ? ['Ada Marlow', 'Ben Fairley', 'Cora Vance', 'Dell Ortiz'] : ['Ada Marlow', 'Ben Fairley']).map((tag) => ({ tag }));
+
 const movie = ([title, year, color, contentRating, duration, summary], n, lib, extra) => ({
   ratingKey: String(n),
   key: `/library/metadata/${n}`,
@@ -143,6 +152,8 @@ const movie = ([title, year, color, contentRating, duration, summary], n, lib, e
   year,
   color,
   summary,
+  addedAt: addedAt(n),
+  ...(n === 8 ? {} : { tagline: tagline(title), Role: cast(n) }),
   ...(contentRating ? { contentRating } : {}),
   ...(STUDIOS[n] ? { studio: STUDIOS[n] } : {}),
   ...(TMDB_IDS[n] ? { Guid: [{ id: `plex://movie/mock${n}` }, { id: `imdb://tt000${n}` }, { id: `tmdb://${TMDB_IDS[n]}` }] } : {}),
@@ -173,6 +184,7 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
   const offsets = new Map(); // ratingKey -> viewOffset (ms) set by /__mock/offset (a saved position)
   const kinds = new Map(); // ratingKey -> the `type` set by /__mock/kind
   const episodes = new Map(); // ratingKey -> the key of the episode that title is listed as, set by /__mock/episode
+  const dates = new Map(); // ratingKey -> { originallyAvailableAt?, addedAt? } set by /__mock/release and /__mock/added
   const clients = { list: [], status: 200 }; // what GET /clients answers (D199): the players this server lists itself
   const player = { commands: [], received: 0, fail: 'none', queues: [], queueStatus: 200, tokens: 0, tokenStatus: 200 }; // what the players received (Play now), and how the forward fails
   let sessionsStatus = 200;
@@ -186,7 +198,7 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
   // A title as Plex would send it now: a re-rating applies to every endpoint.
   const current = (m) => {
     if (!m) return m;
-    let out = m;
+    let out = dates.has(m.ratingKey) ? { ...m, ...dates.get(m.ratingKey) } : m;
     if (ratings.has(m.ratingKey)) {
       const { contentRating: _old, ...rest } = out;
       out = ratings.get(m.ratingKey) ? { ...rest, contentRating: ratings.get(m.ratingKey) } : rest;
@@ -258,6 +270,12 @@ export async function startMockPlex({ port = 32401, host = '127.0.0.1', machineI
         return json(200, { ok: true });
       }
       if (action === 'offset') offsets.set(url.searchParams.get('ratingKey'), Number(url.searchParams.get('viewOffset') || 0));
+      // One title's release date or added date (2.6): changed in place, for every endpoint that lists it.
+      if (action === 'release' || action === 'added') {
+        const title = MOVIES.find((m) => m.ratingKey === url.searchParams.get('ratingKey'));
+        if (!title) return json(404, {});
+        dates.set(title.ratingKey, { ...dates.get(title.ratingKey), ...(action === 'release' ? { originallyAvailableAt: url.searchParams.get('date') } : { addedAt: Number(url.searchParams.get('at')) }) });
+      }
       if (action === 'kind') kinds.set(url.searchParams.get('ratingKey'), url.searchParams.get('type') || 'movie');
       if (action === 'episode') episodes.set(url.searchParams.get('ratingKey'), String(500 + Number(url.searchParams.get('ratingKey'))));
       if (action === 'plextv-log') return json(200, { requests: [...plexTv.log] });

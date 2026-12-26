@@ -209,8 +209,20 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   };
 
   // Frame options are built from the registry so new frames only need adding there.
+  const frameText = (f) => (f.bright ? `${f.name} (large bright areas)` : f.name);
   $('frame-select').replaceChildren(
-    ...[...FRAMES, NO_FRAME, { id: CUSTOM_FRAME_ID, name: 'Custom image…' }].map((f) => new Option(f.name, f.id)),
+    ...[...FRAMES, NO_FRAME, { id: CUSTOM_FRAME_ID, name: 'Custom image…' }].map((f) => new Option(frameText(f), f.id)),
+  );
+  for (const name of ['frameNowPlaying', 'frameComingSoon']) field(name).replaceChildren(new Option('Same frame', ''), ...FRAMES.map((f) => new Option(frameText(f), f.id)));
+  $('frame-rotation-list').replaceChildren(
+    ...FRAMES.map((f) => {
+      const box = Object.assign(document.createElement('input'), { type: 'checkbox', name: 'frameRotationFrames', value: f.id });
+      const label = Object.assign(document.createElement('label'), { className: 'check' });
+      label.append(box, frameText(f));
+      const li = document.createElement('li');
+      li.append(label);
+      return li;
+    }),
   );
 
   // Poster art (R-ART-1, D217): the languages are listed in their own names; the language choice shows only while "In a language" is chosen.
@@ -240,7 +252,8 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   function write(s) {
     for (const el of form.elements) {
       if (!el.name || !(el.name in s)) continue;
-      if (el.type === 'checkbox') el.checked = Boolean(s[el.name]);
+      // A list setting has one checkbox per value, all of one name.
+      if (el.type === 'checkbox') el.checked = Array.isArray(s[el.name]) ? s[el.name].includes(el.value) : Boolean(s[el.name]);
       else el.value = String(s[el.name]);
     }
     held = {};
@@ -291,10 +304,15 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
 
   /** What the controls show now: the household's values, or, while a profile is open, that profile's (its limit may be "No limit"). */
   function readControls() {
-    const s = { ...getSettings() };
+    const saved = getSettings();
+    const s = { ...saved };
     for (const el of form.elements) {
       if (!el.name || !(el.name in s)) continue;
-      s[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.type === 'checkbox' && Array.isArray(saved[el.name])) {
+        // A list setting: the ticked values, in the order of the options.
+        if (s[el.name] === saved[el.name]) s[el.name] = [];
+        if (el.checked) s[el.name].push(el.value);
+      } else s[el.name] = el.type === 'checkbox' ? el.checked : el.value;
     }
     s.maxContentRating = editing || $('household-toggle').checked ? field('maxContentRating').value : '';
     s.limitSlots = readSlots(); // kept whatever the toggle says: with it off they are saved but not applied
@@ -815,6 +833,9 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   function syncDependent() {
     syncArt();
     $('custom-frame-row').hidden = field('frameId').value !== CUSTOM_FRAME_ID;
+    const transition = field('transition').value;
+    $('transition-mix-row').hidden = transition !== 'random';
+    $('transition-direction-row').hidden = !['slide', 'push', 'random'].includes(transition);
     // Showing or hiding the Household options keeps the toggle where it was on screen, so the schedule and the profiles come into view
     // below it instead of the sheet's scroll position moving the toggle away.
     const toggleTop = $('household-toggle').getBoundingClientRect().top;

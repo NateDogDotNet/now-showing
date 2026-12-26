@@ -2,6 +2,7 @@
 // display keeps cycling real artwork while the media server is unreachable. Entries are keyed by the server's own id (`ratingKey`);
 // an index written by 2.3.1 has bare keys, which read as Plex entries: nothing is rewritten or migrated (D134 ruling 2).
 
+import { trimSummary } from './fill.js';
 import { allows } from './ratings.js';
 import { belongsTo, entryInSelection } from './selection.js';
 
@@ -26,6 +27,64 @@ export function expired(entry, now) {
   if (!TMDB_KEY.test(String(entry?.ratingKey ?? '')) && !TMDB_ART.test(String(entry?.thumb ?? ''))) return false;
   const saved = entry.savedAt;
   return typeof saved !== 'number' || !Number.isFinite(saved) || saved > now || now - saved >= TMDB_MAX_AGE_MS;
+}
+
+// ---- the 2.6 poster fields ----
+
+/** The longest tagline a poster carries. */
+const TAGLINE_MAX = 200;
+/** How many names a cast has at most. */
+const CAST_MAX = 3;
+/** The longest cast name a poster carries. */
+const CAST_NAME_MAX = 100;
+
+/** `YYYY-MM-DD` when it is a real calendar date, else ''. Worked out from the digits alone: no `Date`, so no time zone can move the day. */
+function calendarDate(v) {
+  const m = typeof v === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
+  if (!m) return '';
+  const [year, month, day] = m.slice(1).map(Number);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days && day >= 1 && day <= days ? v : '';
+}
+
+/**
+ * The five title fields of a poster from what a server sent, each left off when there is nothing usable: `releaseDate` (`YYYY-MM-DD`),
+ * `addedAt` (ms since 1970, above 0), `tagline` (trimmed, at most 200 characters), `cast` (1 to 3 names of at most 100 characters, in order) and `criticScore`
+ * (a whole number 1 to 100 after rounding; 0 is "no score"). `raw.addedAt` is in ms and `raw.criticScore` on the scale of 100. An
+ * episode is given none of them by its adapter: its poster is its series'.
+ */
+export function titleFields({ releaseDate, addedAt, tagline, cast, criticScore } = {}) {
+  const date = calendarDate(releaseDate);
+  const line = typeof tagline === 'string' ? tagline.trim() : '';
+  const cut = (text, max) => (text.length > max ? trimSummary(text, max - 1) : text); // one short of the limit: the ellipsis counts
+  const names = (Array.isArray(cast) ? cast : []).filter((n) => typeof n === 'string' && n.trim() !== '').map((n) => cut(n.trim(), CAST_NAME_MAX)).slice(0, CAST_MAX);
+  const score = typeof criticScore === 'number' && Number.isFinite(criticScore) ? Math.round(criticScore) : 0;
+  return {
+    ...(date ? { releaseDate: date } : {}),
+    ...(typeof addedAt === 'number' && Number.isFinite(addedAt) && addedAt > 0 ? { addedAt } : {}),
+    ...(line ? { tagline: cut(line, TAGLINE_MAX) } : {}),
+    ...(names.length ? { cast: names } : {}),
+    ...(score >= 1 && score <= 100 ? { criticScore: score } : {}),
+  };
+}
+
+const TITLE_FIELDS = ['releaseDate', 'addedAt', 'tagline', 'cast', 'criticScore'];
+/** Every 2.6 field an entry stores, and the two TMDB ones. `serverIdent` is put on a poster by main.js. */
+const STORED_FIELDS = [...TITLE_FIELDS, 'itemType', 'seriesKey', 'seriesTmdbId', 'seriesCriticScore', 'seriesAudienceRating', 'audienceRating', 'serverIdent', 'tmdbId', 'tmdbType'];
+
+const storedOf = (p) => Object.fromEntries(STORED_FIELDS.filter((f) => p?.[f] !== undefined && p[f] !== '').map((f) => [f, p[f]]));
+const isEpisode = (p) => p?.itemType === 'episode' || Boolean(p?.episodeRating || p?.seriesRating);
+
+/**
+ * The stored fields of an entry once `poster` is seen: what the poster says replaces what `before` held, and what it does not say stays.
+ * An episode's poster is its series', so the entry it is seen as holds none of the title fields and no `audienceRating`: the episode's
+ * own score is not its series'.
+ */
+function facts(before, poster) {
+  const out = { ...storedOf(before), ...storedOf(poster) };
+  if (isEpisode(poster)) for (const f of [...TITLE_FIELDS, 'audienceRating']) delete out[f];
+  return out;
 }
 
 /** The fields that say where a poster belongs: its library, its own genres, its studios or company ids, the collections or playlists it was listed in. */
@@ -73,6 +132,8 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
     }
   };
   const keyUrl = (ratingKey) => new URL(PREFIX + encodeURIComponent(ratingKey), location.origin).toString();
+  // The server identifiers learnt in this page (C12), by rating key: an entry written after the answer takes its own from here.
+  const idents = new Map();
 
   return {
     available,
@@ -93,7 +154,8 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
       // Where it belongs (R-SEL-1): the library and genres the poster says replace what the entry recorded (a poster that says nothing, the playing title or a pin, keeps it); memberships accumulate.
       const membership = { ...recorded(before), ...recorded(poster), ...joined(before, poster) };
       // A TMDB title also records when its rating was last read (`checkedAt`, D211 3): what it was stored with was read just now.
-      const meta = { ratingKey: poster.ratingKey, title: poster.title, year: poster.year, thumb: poster.thumb, contentRating, ...(poster.duration ? { duration: poster.duration } : {}), ...membership, width: size.width, height: size.height, savedAt: now(), ...(TMDB_KEY.test(String(poster.ratingKey)) ? { checkedAt: now() } : {}) };
+      const ident = idents.get(poster.ratingKey);
+      const meta = { ratingKey: poster.ratingKey, title: poster.title, year: poster.year, thumb: poster.thumb, contentRating, ...(poster.duration ? { duration: poster.duration } : {}), ...membership, ...facts(before, ident ? { ...poster, serverIdent: ident } : poster), width: size.width, height: size.height, savedAt: now(), ...(TMDB_KEY.test(String(poster.ratingKey)) ? { checkedAt: now() } : {}) };
       const list = [meta, ...readIndex().filter((e) => e.ratingKey !== poster.ratingKey)];
       const evicted = list.splice(maxEntries());
       writeIndex(list);
@@ -112,9 +174,17 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
       const list = readIndex();
       let changed = false;
       for (const poster of posters) {
-        if (poster.episodeRating && !poster.seriesRating) continue; // its rating is the episode's, not the show's (D73)
         const entry = list.find((e) => e.ratingKey === poster.ratingKey);
         if (!entry) continue;
+        // The 2.6 fields follow the title as it is seen, whatever its rating says.
+        const now26 = facts(entry, poster);
+        for (const field of STORED_FIELDS) {
+          if (JSON.stringify(entry[field]) === JSON.stringify(now26[field])) continue;
+          if (now26[field] === undefined) delete entry[field];
+          else entry[field] = now26[field];
+          changed = true;
+        }
+        if (poster.episodeRating && !poster.seriesRating) continue; // its rating is the episode's, not the show's (D73)
         const contentRating = poster.seriesRating || poster.contentRating || '';
         if (entry.contentRating !== contentRating) {
           entry.contentRating = contentRating;
@@ -132,6 +202,16 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
         }
       }
       if (changed) writeIndex(list);
+    },
+
+    /** The server's own identifier for a title of a Plex server (C12): put on its entry now, or on the entry when it is written. */
+    noteServerIdent(ratingKey, serverIdent) {
+      idents.set(ratingKey, serverIdent);
+      const list = readIndex();
+      const entry = list.find((e) => e.ratingKey === ratingKey);
+      if (!entry || entry.serverIdent === serverIdent) return;
+      entry.serverIdent = serverIdent;
+      writeIndex(list);
     },
 
     /**
@@ -157,6 +237,7 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
      * other server. An id stored by 2.4.0 (no server id) is the carried entry's. Used when a server is removed or turns out to be another server.
      */
     async clearServer(server) {
+      for (const key of [...idents.keys()]) if (belongsTo(key, server)) idents.delete(key);
       const list = readIndex();
       const gone = list.filter((e) => belongsTo(e.ratingKey, server));
       if (!gone.length) return;
@@ -219,6 +300,7 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
 
     async clear() {
       writeIndex([]);
+      idents.clear();
       if (available) await caches.delete(CACHE_NAME);
     },
   };

@@ -7,6 +7,7 @@ import { allowedValues } from '../ratings.js';
 import { ratingPasses, ratingValues } from '../selection.js';
 import { SUMMARY_MAX, trimSummary } from '../fill.js';
 import { toMs } from '../duration.js';
+import { titleFields } from '../poster-cache.js';
 import { PLAYER_ID_MAX } from '../settings.js';
 import { SourceError } from './errors.js';
 import { buildUrl, timeoutSignal } from './http.js';
@@ -33,6 +34,7 @@ export function xmlToContainer(doc) {
       if (['User', 'Player', 'Session'].includes(sub.nodeName)) obj[sub.nodeName] = attrs(sub);
       // The genre tags are a list, as in JSON (R-SEL-1): a genre selection reads them from the reply.
       else if (sub.nodeName === 'Genre') (obj.Genre ||= []).push(attrs(sub));
+      else if (sub.nodeName === 'Role') (obj.Role ||= []).push(attrs(sub)); // the cast, as in JSON
     }
     // JSON puts library sections under Directory and items under Metadata; show
     // libraries return <Directory> items too, so list Directory elements in both.
@@ -118,6 +120,16 @@ function tmdbOf(m) {
   return tmdbType ? { tmdbId: [...ids][0], tmdbType } : {};
 }
 
+/** The title fields as Plex names them; `addedAt` is in seconds and `rating` out of 10. (verify) on a real server. */
+const plexTitleFields = (m) =>
+  titleFields({
+    releaseDate: m.originallyAvailableAt,
+    addedAt: Number(m.addedAt) * 1000,
+    tagline: m.tagline,
+    cast: Array.isArray(m.Role) ? m.Role.map((r) => r?.tag) : [],
+    criticScore: Number(m.rating) * 10,
+  });
+
 /** Normalised poster descriptor used throughout the app. */
 export function toPoster(m, source) {
   const isEpisode = m.type === 'episode';
@@ -153,6 +165,9 @@ export function toPoster(m, source) {
     ...(audienceRating !== null ? { audienceRating } : {}),
     ...(rating !== null ? { rating } : {}),
     ...playable,
+    ...(['movie', 'show', 'episode'].includes(m.type) ? { itemType: m.type } : {}), // not `kind`: a cached poster must not offer Play now
+    // An episode shows its series' poster: it names its series (never by its own key) and carries none of the title's own fields.
+    ...(isEpisode ? (m.grandparentRatingKey ? { seriesKey: String(m.grandparentRatingKey) } : {}) : plexTitleFields(m)),
     ...tmdbOf(m), // tmdbId and tmdbType, only when the server names exactly one TMDB id
     ...backdropOf(m), // the title's background art (R-FILL-3, D232), only when the server names it
   };

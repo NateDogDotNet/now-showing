@@ -21,6 +21,7 @@ import { SUMMARY_MAX, trimSummary } from '../fill.js';
 import { ratingPasses } from '../selection.js';
 import { SourceError } from './errors.js';
 import { buildUrl, timeoutSignal } from './http.js';
+import { titleFields } from '../poster-cache.js';
 
 export const API_BASE = 'https://api.themoviedb.org/3/';
 export const IMAGE_BASE = 'https://image.tmdb.org/t/p/';
@@ -151,6 +152,8 @@ export function toPoster(item, type, { rating = '', names = new Map(), source = 
     summary: trimSummary(item.overview, SUMMARY_MAX),
     ...(genres.length ? { genres } : {}),
     ...(audience ? { audienceRating: audience } : {}),
+    itemType: type === 'movie' ? 'movie' : 'show',
+    ...titleFields({ releaseDate: date, tagline: item.tagline }), // TMDB sends no added date, and its cast and a critic score are not read
     ...(companyIds.length ? { companyIds } : {}), // a list result carries none: a title's details read (every TMDB title has one, D215 1) names its companies
     tmdbId: id,
     tmdbType: type,
@@ -243,7 +246,7 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
    */
   const read = (type, id) =>
     lookups(() => get(`${type}/${id}`, { language: LANGUAGE, append_to_response: type === 'movie' ? 'release_dates' : 'content_ratings' })).then(
-      (reply) => ({ rating: certificationOf(type, type === 'movie' ? reply?.release_dates : reply?.content_ratings), companyIds: companyIdsOf(reply) }),
+      (reply) => ({ rating: certificationOf(type, type === 'movie' ? reply?.release_dates : reply?.content_ratings), companyIds: companyIdsOf(reply), tagline: reply?.tagline }),
       (error) => (error?.kind === 'http' && error.status === 404 ? { rating: '', companyIds: [] } : { error }),
     );
 
@@ -354,7 +357,7 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
           // With a house list a title whose companies are unknown (the lookup failed, or the reply names none) is in no house: it is not shown either.
           const own = certs[i].companyIds ?? [];
           if (companies.length && !own.some((c) => companies.includes(c))) return;
-          if (ratingPasses(maxContentRating, ratings, rating ?? '')) found.push(toPoster({ ...item, production_companies: own.map((id) => ({ id })) }, src.type, { rating: rating ?? '', names }));
+          if (ratingPasses(maxContentRating, ratings, rating ?? '')) found.push(toPoster({ ...item, tagline: certs[i].tagline, production_companies: own.map((id) => ({ id })) }, src.type, { rating: rating ?? '', names }));
         });
         if (found.length >= size || page >= (Number(reply.total_pages) || 1)) break;
       }

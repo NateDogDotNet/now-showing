@@ -238,6 +238,12 @@ test('a Jellyfin movie maps to the poster shape the engine reads', async () => {
     tmdbId: '2001',
     tmdbType: 'movie',
     backdrop: 'a0000000000000000000000000000001/back1',
+    itemType: 'movie',
+    releaseDate: '1954-03-12',
+    addedAt: Date.UTC(2026, 0, 2, 12),
+    tagline: 'The Grand Marquee: one night only.',
+    cast: ['Ada Marlow', 'Ben Fairley', 'Cora Vance'],
+    criticScore: 90,
   });
   const fresh = all.find((p) => p.title === 'Midnight Projector');
   assert.equal('viewCount' in fresh, false, 'a play count of 0 is left off');
@@ -265,7 +271,7 @@ test('item() and items() return posters as static; an id the server lacks is an 
 
 test('missing fields: a missing play count is 0 (left off), a missing runtime, score or year is left empty', () => {
   const bare = toPoster({ Id: '1', Name: 'Bare', Type: 'Movie' }, 'random');
-  assert.deepEqual(bare, { ratingKey: '1', title: 'Bare', year: '', thumb: '1', source: 'random', user: '', contentRating: '', duration: 0, summary: '' });
+  assert.deepEqual(bare, { ratingKey: '1', title: 'Bare', year: '', thumb: '1', source: 'random', user: '', contentRating: '', duration: 0, summary: '', itemType: 'movie' });
   const odd = toPoster({ Id: '2', Name: 'Odd', Type: 'Movie', RunTimeTicks: 'x', CommunityRating: 'high', UserData: { PlayCount: 'many' }, Genres: ['', 5, ' Drama '] }, 'random');
   assert.equal(odd.duration, 0);
   assert.equal('audienceRating' in odd, false);

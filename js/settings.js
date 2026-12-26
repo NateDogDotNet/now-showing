@@ -1,6 +1,7 @@
 // Settings schema, persistence, legacy migration and import/export.
 // Everything is stored as one JSON blob so it can be exported and validated as a unit.
 
+import { FRAMES } from './frames.js';
 import { sanitizeSlots } from './limit-schedule.js';
 import { cleanProfiles } from './profiles.js';
 import { parseHHMM } from './schedule.js';
@@ -29,6 +30,19 @@ const hhmm = (v, d) => (parseHHMM(v) !== null ? v : d);
 const hex = (v, d) => (typeof v === 'string' && /^[0-9a-f]*$/i.test(v) ? v : d);
 /** The address of a server as it is compared and stored: trimmed, with no trailing slash. */
 export const addressOf = (v) => (typeof v === 'string' ? v.trim().replace(/[\s/]+$/, '') : '');
+
+/** A whole number inside the range, from a number or a numeric string; anything else, a value outside the range too, is the default. */
+const wholeIn = (min, max) => (v, d) => {
+  if (typeof v !== 'number' && !(typeof v === 'string' && v.trim() !== '')) return d;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= min && n <= max ? n : d;
+};
+/** A list of ids from `known`, each once, in the order given; the unknown ones are dropped. A value that is not a list is the default. */
+const listOf = (known) => (v, d) => (Array.isArray(v) ? [...new Set(v.filter((id) => known.includes(id)))] : [...d]);
+
+const FRAME_IDS = FRAMES.map((f) => f.id);
+/** The styles a change of poster can have; `random` is not one of the styles it chooses between. */
+const STYLES = ['crossfade', 'cut', 'fadeblack', 'slide', 'push', 'zoom'];
 
 /** The server type of a household with no media server (R-TMDB-1): one source, never one of several. */
 const TMDB = 'tmdb';
@@ -279,6 +293,24 @@ const SCHEMA = {
   showMeta: [false, bool],
   showProgress: [true, bool],
   showPlayer: [false, bool],
+
+  // The marquee (2.6). Each is read by the module named in the plan's table; a value outside its range is the default.
+  frameRotation: ['off', oneOf('off', 'daily', 'weekly')],
+  frameRotationFrames: [[], listOf(FRAME_IDS)], // empty: the rotation is off
+  captions: [false, bool],
+  captionPlayer: [false, bool],
+  comingSoonDays: [14, wholeIn(0, 60)], // 0 = never for an added title
+  frameNowPlaying: ['', oneOf('', ...FRAME_IDS)], // '' = no change of frame
+  frameComingSoon: ['', oneOf('', ...FRAME_IDS)],
+  infoCaption: ['none', oneOf('none', 'tagline', 'cast', 'score')],
+  transition: ['crossfade', oneOf(...STYLES, 'random')],
+  transitionMix: [['crossfade', 'slide', 'push', 'zoom'], listOf(STYLES)],
+  transitionEasing: ['ease', oneOf('ease', 'linear', 'ease-in', 'ease-out', 'ease-in-out')],
+  transitionDirection: ['left', oneOf('left', 'right', 'up', 'down')],
+  onThisDay: ['off', oneOf('off', 'all', 'round')],
+  showQr: [false, bool],
+  qrInKiosk: [false, bool],
+  qrAllowLan: [false, bool],
 };
 
 /** The keys that name a server connection: a file that carries one of them and no `serverType` is a 2.3.1 (Plex) file. */

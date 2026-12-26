@@ -27,6 +27,8 @@
 //                                             make GET /Sessions answer an Emby request with that status, or with text that is not JSON
 //                                             (garbage); ok (the default) serves the sessions again. A Jellyfin request is not affected.
 //
+// POST /__mock/jellyfin-sessions?kind=movie|episode|none[&series=1] sets what /Sessions answers; with kind=episode&series=1 the episode and its series
+// are listed by /Items?Ids= too (until the next call).
 // Libraries: Movies (8 titles), Kids Movies (5 titles), Music (no items). Movies carry OfficialRating G, PG, PG-13, R, TV-MA, 15
 // and one unrated title (no OfficialRating key). One BoxSet and one playlist (it spans
 // both movie libraries) list their items through ParentId, and the playlist is also listed through GET /Playlists/{id}/Items. The web
@@ -100,6 +102,22 @@ const TMDB_IDS = { 0: '2001', 1: '2002', 3: '2004', 8: '2009' };
 // item with no backdrop). The image is GET /Items/<id>/Images/Backdrop/0 (served as a bright SVG). (verify) The field names, the tag form and the route are inferred from the
 // BaseItemDto and the image API, not confirmed against a real server.
 const WITH_BACKDROP = new Set([0, 2, 3, 4, 8, 9]);
+// The 2.6 fields. Added date of movie n: 2026-01-01 12:00 UTC plus n days. The premiere dates are the Plex mock's for the same titles (June 15 for the rest). Ids
+// and names are invented; (verify) `DateCreated`, `PremiereDate`, `Taglines`, `People` and `CriticRating` are not confirmed against a real server.
+const jfDate = (ms) => new Date(ms).toISOString().replace('.000Z', '.0000000Z');
+const PREMIERES = ['03-12', '10-27', '05-19', '07-04', '11-05', '02-20', '09-09', '12-01'];
+const PEOPLE = [{ Name: 'Dee Harlan', Type: 'Director' }, ...['Ada Marlow', 'Ben Fairley', 'Cora Vance', 'Dell Ortiz'].map((Name) => ({ Name, Type: 'Actor' }))];
+const EXTRA_26 = (name, year, i) => ({
+  DateCreated: jfDate(Date.UTC(2026, 0, 1, 12) + (i + 1) * 86_400_000),
+  PremiereDate: jfDate(Date.parse(`${year}-${PREMIERES[i] || '06-15'}T00:00:00Z`)),
+  Taglines: [`${name}: one night only.`],
+  People: PEOPLE,
+  CriticRating: 90 - i * 3,
+});
+// The episode and its series as items, listed by /Items?Ids= only after jellyfin-sessions with kind=episode&series=1. The series' scores and TMDB id differ from the
+// episode's own, so a reader that takes the wrong one is seen.
+const SERIES_ITEM = { Id: SERIES_ID, Name: SERIES.Name, Type: 'Series', ServerId: SERVER_ID, OfficialRating: 'TV-PG', ProductionYear: 2019, CommunityRating: 7.4, CriticRating: 66, ProviderIds: { Tmdb: '3001' }, ImageTags: { Primary: 'tagseries' } };
+const EPISODE_ITEM = { Id: EPISODE_ID, Name: 'The Long Tide', Type: 'Episode', ServerId: SERVER_ID, SeriesId: SERIES_ID, SeriesName: SERIES.Name, OfficialRating: 'TV-14', CommunityRating: 9.1, CriticRating: 41, ProviderIds: { Tmdb: '3999' } };
 const MOVIES = MOVIE_ROWS.map(([Name, year, color, rating, minutes, community, genres, plays, Overview, lib], i) => ({
   Id: hex('a', i + 1),
   Name,
@@ -113,6 +131,7 @@ const MOVIES = MOVIE_ROWS.map(([Name, year, color, rating, minutes, community, g
   ...(STUDIO_NAMES[i] ? { Studios: [studioItem(STUDIO_NAMES[i])] } : {}),
   ...(minutes ? { RunTimeTicks: minutes * 60 * TICKS } : {}),
   Overview,
+  ...EXTRA_26(Name, year, i),
   UserData: { PlayCount: plays, Played: plays > 0 },
   ImageTags: { Primary: `tag${i + 1}` },
   BackdropImageTags: WITH_BACKDROP.has(i) ? [`back${i + 1}`] : [],
@@ -151,6 +170,7 @@ const quickConnectResult = (r) => ({
 export async function startMockJellyfin({ port = 8096, host = '127.0.0.1' } = {}) {
   const pending = new Map(); // secret -> { secret, code, approved, added }
   let sessions = [];
+  let listsSeries = false; // /Items?Ids= lists the episode and its series: only after jellyfin-sessions with kind=episode&series=1
   let embySessionsReply = 'ok'; // what an Emby request's GET /Sessions answers: ok, a status, or garbage
 
   const server = createServer(async (req, res) => {
@@ -196,6 +216,7 @@ export async function startMockJellyfin({ port = 8096, host = '127.0.0.1' } = {}
     // (verify) /Sessions shape: SessionInfoDto fields are read from source, PlayState.IsPaused is the expected name, not confirmed.
     if (req.method === 'POST' && path === '/__mock/jellyfin-sessions') {
       const kind = q.get('kind') || 'movie';
+      listsSeries = kind === 'episode' && q.get('series') === '1';
       if (kind === 'none') sessions = [];
       else {
         const nowPlaying =
@@ -294,7 +315,7 @@ export async function startMockJellyfin({ port = 8096, host = '127.0.0.1' } = {}
       const types = list('includeitemtypes');
       if (types) pool = pool.filter((i) => types.includes(i.Type));
       const ids = list('ids');
-      if (ids) pool = pool.filter((i) => ids.includes(i.Id));
+      if (ids) pool = [...pool, ...(listsSeries ? [EPISODE_ITEM, SERIES_ITEM] : [])].filter((i) => ids.includes(i.Id));
       const genreIds = list('genreids');
       if (genreIds) pool = pool.filter((i) => i.GenreItems?.some((g) => genreIds.includes(g.Id)));
       const studios = list('studios', '|');

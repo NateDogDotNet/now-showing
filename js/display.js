@@ -1,9 +1,11 @@
 // Renders the frame and poster: sizing, rotation and cross-fades.
 
 import { focusFor } from './crop.js';
-import { detectWindow, findFrame, NO_FRAME, CUSTOM_FRAME_ID } from './frames.js';
+import { detectWindow, findFrame, FRAMES, NO_FRAME, CUSTOM_FRAME_ID } from './frames.js';
+import { frameInForce } from './frame-choice.js';
 import { formatRuntime } from './duration.js';
 import { blurPlan, closeGap, gapBands, imageRect, posterBox, shiftOffset, shiftRoom, stageSize } from './layout.js';
+import { transitionFor } from './transitions.js';
 import { backdropBox, cropProfile, drawGapFill, fillState, gapFillKind, infoBox, infoParts, gapLayerOpen, infoTitleSize, swapBackdrop, swapGapFill, visibleRight, wantsBackdrop } from './fill.js';
 
 const POSTER_ASPECT = 2 / 3;
@@ -11,6 +13,8 @@ const POSTER_ASPECT = 2 / 3;
 const SHIFT_MARGIN = 0.015;
 // A decode that has not settled by now never will (the same bound main.js puts on a poster download).
 const DECODE_TIMEOUT_MS = 20000;
+// A frame that failed to load is not tried again sooner than this.
+const FRAME_RETRY_MS = 60000;
 
 /** img.decode() that rejects instead of staying pending when the image cannot settle. */
 function decodeWithin(img, ms) {
@@ -56,12 +60,24 @@ function afterFade(node, first, done) {
   return stop;
 }
 
-export function createDisplay(root = document) {
+/** The frame image an id names under `s`, with what is known about it before it loads; `src` '' is no frame. */
+function frameSpec(id, s) {
+  const custom = id === CUSTOM_FRAME_ID;
+  const builtIn = custom ? null : findFrame(id);
+  const src = custom ? s.customFrameUrl : (builtIn?.src ?? findFrame('marquee').src); // an unknown id shows the marquee's image, without its declared window
+  return { src, window: builtIn?.window ?? null, entry: custom ? null : (FRAMES.find((f) => f.src === src) ?? null) };
+}
+
+/** A local calendar day of `date`, as text. It reads only the date passed in: never the clock. */
+const dayOf = (date) => date?.toDateString();
+
+export function createDisplay(root = document, { log = console } = {}) {
   const el = {
     stage: root.getElementById('stage'),
     box: root.getElementById('poster-box'),
     layers: [root.getElementById('poster-a'), root.getElementById('poster-b')],
     frame: root.getElementById('frame'),
+    caption: root.getElementById('caption'),
     title: root.getElementById('title-card'),
     backdrop: root.getElementById('fill-backdrop'),
     canvases: [root.getElementById('fill-a'), root.getElementById('fill-b')], // one per poster layer: they cross-fade together
@@ -77,7 +93,23 @@ export function createDisplay(root = document) {
   };
   let settings = null;
   let nowPlaying = null; // { session, at }: what setNowPlaying last drew, so a settings change can redraw it
-  let frame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
+  // The frame on screen. `src` null: none has been put on yet (so "no frame", '', is still to be applied).
+  let frame = { src: null, window: NO_FRAME.window, aspect: POSTER_ASPECT, entry: null };
+  let named = null; // the frame `frameInForce` named at the last `ctx`; only that one is put on once it has decoded
+  let date = null; // the one that came with the last apply() or checkFrame()
+  let session = null; // the session of the poster on screen, for `ctx`
+  let pending = null; // the show() that is waiting, so the end of a session reaches it too
+  let geometry = null; // { stage, window, poster } of the last layout, in stage pixels before rotation
+  let moving = false;
+  let movingChange = 0; // the change whose end `moving` waits for
+  let stopMoving = null; // stops a watch of its own (not one shared with the hand-back of an outgoing poster's image)
+  let movingOn = null; // the layer whose image watch also ends `moving`
+  let showRun = 0; // the latest show(); an earlier one still waiting is replaced
+  const layoutFns = [];
+  const complained = new WeakSet(); // overlay functions that threw: one log line each
+  const loads = new Map(); // src -> the load under way
+  const failures = new Map(); // src -> when it last failed (performance.now())
+  let loggedSrc = null; // the failed frame that has had its log line
   let front = 0;
   const objectUrls = new WeakMap();
   // The watch that takes each outgoing layer's image away. A draw that takes the layer back ends it: removing src before a load
@@ -132,30 +164,122 @@ export function createDisplay(root = document) {
     }
   }
 
-  async function loadFrame(s) {
-    const builtIn = findFrame(s.frameId);
-    const src = s.frameId === CUSTOM_FRAME_ID ? s.customFrameUrl : builtIn?.src ?? findFrame('marquee').src;
-    if (!src) {
-      frame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
-      el.frame.hidden = true;
-      el.frame.removeAttribute('src');
-      return;
-    }
-    if (src === frame.src) return;
+  const due = (src) => !failures.has(src) || performance.now() - failures.get(src) >= FRAME_RETRY_MS;
+
+  /** Decodes a frame image, once however many wait for it. Rejects (an error already logged) when it fails or takes too long. */
+  function load(spec) {
+    const { src } = spec;
+    if (loads.has(src)) return loads.get(src);
     const img = new Image();
     img.decoding = 'async';
     img.src = src;
-    try {
-      await img.decode();
-    } catch {
-      throw new Error(`Could not load frame image "${src}".`);
-    }
-    let win = builtIn && s.frameId !== CUSTOM_FRAME_ID ? builtIn.window : null;
-    if (!win) win = detectFromImage(img) || NO_FRAME.window;
-    frame = { src, window: win, aspect: img.naturalWidth / img.naturalHeight };
-    el.frame.src = src;
-    el.frame.hidden = false;
+    const loading = decodeWithin(img, DECODE_TIMEOUT_MS)
+      .then(
+        () => {
+          failures.delete(src);
+          if (loggedSrc === src) loggedSrc = null;
+          return { src, window: spec.window || detectFromImage(img) || NO_FRAME.window, aspect: img.naturalWidth / img.naturalHeight };
+        },
+        () => {
+          failures.set(src, performance.now());
+          const error = Object.assign(new Error(`Could not load frame image "${src}".`), { logged: true });
+          if (loggedSrc !== src) log.warn(error.message);
+          loggedSrc = src;
+          throw error;
+        },
+      )
+      .finally(() => loads.delete(src));
+    loads.set(src, loading);
+    return loading;
   }
+
+  function putFrame(loaded, entry) {
+    frame = { ...loaded, entry };
+    if (loaded.src) {
+      el.frame.src = loaded.src;
+      el.frame.hidden = false;
+    } else {
+      el.frame.hidden = true;
+      el.frame.removeAttribute('src');
+    }
+  }
+  const noFrame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
+
+  /**
+   * The frame `spec` names is the one wanted now: put it on as soon as it has decoded, if it is still the one named then. Returns the load
+   * under way, or null when there is nothing to wait for. `again` (a change of settings, D250 6) tries a failed frame at once; the
+   * once-a-second check and a draw wait FRAME_RETRY_MS.
+   */
+  function wantFrame(spec, again = false) {
+    if (spec.src !== named && spec.src !== loggedSrc) loggedSrc = null; // another frame is named: the failed one gets a new line if it fails again
+    named = spec.src;
+    if (spec.src === frame.src) {
+      frame.entry = spec.entry;
+      return null;
+    }
+    if (!spec.src) {
+      putFrame(noFrame, null);
+      arrange();
+      notify();
+      return null;
+    }
+    if (!again && !due(spec.src)) return null;
+    const waited = load(spec).then((loaded) => {
+      if (named !== loaded.src || frame.src === loaded.src) return;
+      putFrame(loaded, spec.entry);
+      arrange();
+      notify();
+    });
+    waited.catch(() => {}); // only apply() waits for it, and takes the rejection itself
+    return waited;
+  }
+
+  /**
+   * Gives every overlay its `ctx` in this task, then asks for the frame in force if it is not the one on screen. One overlay that throws
+   * never keeps the poster or the others from theirs. Returns the load under way, or null. `again` is wantFrame's.
+   */
+  function notify(again = false) {
+    if (!settings) return null;
+    const poster = api.currentPoster;
+    const spec = frameSpec(frameInForce(settings, { poster, session: poster ? session : null, date }), settings);
+    if (spec.src === frame.src) frame.entry = spec.entry;
+    const ctx = { poster, session: poster ? session : null, settings, date, frame: frame.entry, box: geometry, rotation: settings.rotation, moving };
+    for (const fn of layoutFns) {
+      try {
+        fn(ctx);
+      } catch (err) {
+        if (!complained.has(fn)) log.warn(`An overlay failed: ${err.message}`);
+        complained.add(fn);
+      }
+    }
+    return wantFrame(spec, again);
+  }
+
+  /** A change of the session of the poster on screen reaches the overlays in this task. Returns whether it was one. */
+  function setSession(next) {
+    if (JSON.stringify(next) === JSON.stringify(session)) return false;
+    session = next;
+    notify();
+    return true;
+  }
+
+  /** Forgets the end `moving` waits for, and is not moving. */
+  function stopWaiting() {
+    movingChange++;
+    stopMoving?.();
+    stopMoving = null;
+    movingOn = null;
+    moving = false;
+  }
+
+  /** Ends `moving` for the change `change`, if it is still the one waited for. */
+  const arrived = (change) => () => {
+    if (change !== movingChange) return;
+    movingOn = null;
+    stopMoving = null;
+    moving = false;
+    notify();
+  };
 
   function detectFromImage(img) {
     try {
@@ -370,7 +494,8 @@ export function createDisplay(root = document) {
     fitInfoSummary();
   }
 
-  function layout() {
+  /** Sizes and places everything for the frame on screen and the settings; tells nobody. */
+  function arrange() {
     if (!settings) return null;
     const { width, height } = stageSize({
       viewportW: window.innerWidth,
@@ -424,6 +549,15 @@ export function createDisplay(root = document) {
     refitOutgoing(posterBox({ stageW: width, stageH: height, win: frame.window }), planned);
     rootStyle.setProperty('--fade-ms', `${settings.crossfadeMs}ms`);
     layoutFill(width, height, sideways ? window.innerHeight : window.innerWidth, sideways ? window.innerWidth : window.innerHeight, visibleRight({ stageW: width, box }));
+    const rect = ({ left, top, width: w, height: h }) => ({ x: left, y: top, w, h });
+    geometry = { stage: { w: width, h: height }, window: rect(posterBox({ stageW: width, stageH: height, win: frame.window })), poster: rect(box) };
+    return box;
+  }
+
+  /** A layout, and the overlays' `ctx` at its end. */
+  function layout() {
+    const box = arrange();
+    notify();
     return box;
   }
 
@@ -449,30 +583,72 @@ export function createDisplay(root = document) {
     el.playerLabel.textContent = label;
   }
 
-  return {
+  const api = {
     /**
      * Sets the brightness filter on the frame or the whole stage and clears it on the other. Never the poster
      * layers or #poster-box. No transition or animation: callers change it once a minute.
      */
     setBrightness(level, target) {
       const value = level < 1 ? `brightness(${level})` : '';
-      const dim = target === 'stage' ? el.stage : el.frame;
-      const clear = dim === el.stage ? el.frame : el.stage;
-      dim.style.filter = value;
-      clear.style.filter = '';
+      const stage = target === 'stage';
+      el.stage.style.filter = stage ? value : '';
+      // The caption is drawn on the frame, so it carries the frame's filter (the stage's reaches it by itself).
+      for (const node of [el.frame, el.caption]) node.style.filter = stage ? '' : value;
     },
-    async apply(s) {
+    /**
+     * Takes `s`, the settings in force at `when`. The layout, the title card and the overlays have it in this task; a frame it names that
+     * is not on screen comes when it has decoded. Rejects when that frame cannot be loaded (the frame on screen stays).
+     */
+    async apply(s, when = date) {
       const barOrLabelChanged = settings && (settings.showProgress !== s.showProgress || settings.showPlayer !== s.showPlayer);
       settings = s;
+      date = when;
       syncShiftTimer();
       // The bar and the label follow their settings at once, a live preview included; the poster on screen is unchanged.
       if (barOrLabelChanged) this.redrawNowPlaying();
-      await loadFrame(s).catch((err) => {
-        frame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
-        el.frame.hidden = true;
-        throw err;
-      }).finally(layout);
+      // Before the first frame has come there is nothing to lay out: a layout in the whole stage first would change how the first poster's bands fade in.
+      if (frame.src !== null) arrange();
       this.setTitle(this.currentPoster);
+      try {
+        await notify(true);
+      } catch (err) {
+        if (frame.src === null) {
+          // No frame to keep: the stage is laid out without one.
+          putFrame(noFrame, null);
+          arrange();
+          notify();
+        }
+        throw err;
+      }
+    },
+
+    /**
+     * `fn(ctx)` runs at the end of every layout, after a change of poster, session or settings, when the player label or the progress bar
+     * appears or goes, when a frame has come on, on a new day and when a transition has ended. `ctx.box` is null only before the first layout.
+     */
+    onLayout(fn) {
+      layoutFns.push(fn);
+    },
+
+    /** Called once a second: works out the frame and the `ctx` again on a new local day, or when a frame that failed is due to be tried again. */
+    checkFrame(when) {
+      const newDay = dayOf(when) !== dayOf(date);
+      date = when;
+      if (newDay || (named && failures.has(named) && !loads.has(named) && due(named))) notify();
+    },
+
+    /** The session of the poster on screen is over (C14). The progress bar and the player label stay with setNowPlaying. */
+    endSession() {
+      if (pending) pending.session = null;
+      setSession(null);
+    },
+
+    /** The poster on screen was taken off (the limit or the selection): the overlays have `poster: null` in this task. */
+    dropPoster() {
+      this.currentPoster = null;
+      session = null;
+      stopWaiting();
+      notify();
     },
 
     layout,
@@ -516,28 +692,87 @@ export function createDisplay(root = document) {
 
     currentPoster: null,
 
-    /** Shows an image (Blob or URL) with a cross-fade. Resolves once it is visible. */
-    async show(poster, image, { logo } = {}) {
+    /**
+     * Shows an image (Blob or URL) with a cross-fade. `session` is the session that belongs to the poster, or null. The frame the poster
+     * names is decoded first, and frame and poster change in one task; `allowed()` is asked in that task, after every wait. Resolves
+     * `'shown'`, `'refused'` (`allowed()` said no: nothing on screen changed) or `'replaced'` (a later call took its place while it
+     * waited). Rejects when the image cannot be decoded.
+     */
+    async show(poster, image, { logo, session: own = null, allowed } = {}) {
+      const run = ++showRun;
+      const mine = (pending = { session: own });
       const next = el.layers[1 - front];
       const prev = el.layers[front];
       const url = image instanceof Blob ? URL.createObjectURL(image) : image;
+      const release = () => {
+        if (image instanceof Blob) URL.revokeObjectURL(url);
+      };
       imageWatches.get(next)?.(); // from here no earlier draw's cleanup may clear this layer
+      // A waiting poster is never painted (D250 1): the layer is out of sight, with no fade, from here to the task of the change, so its
+      // image is not seen whether the layer was still fading out or not. `waiting` comes off only there.
+      next.classList.add('waiting');
+      void getComputedStyle(next).opacity; // the style is worked out now: an image ready before the next style pass still fades in from 0 (D251 2)
+      // The fade of this layer, and the watch that took it for the end of `moving`, end here: the poster still coming in is watched instead.
+      if (moving) {
+        stopMoving?.();
+        movingOn = null;
+        stopMoving = afterFade(el.layers[front], (settings?.crossfadeMs ?? 0) + 200, arrived(movingChange));
+      }
       const stale = objectUrls.get(next); // its earlier draw's cleanup will now skip it, so release here
       if (stale) {
         URL.revokeObjectURL(stale);
         objectUrls.delete(next);
       }
       next.src = url;
-      next.alt = poster.title ? `Poster: ${poster.title}` : 'Poster';
+      next.alt = '';
       try {
         await decodeWithin(next, DECODE_TIMEOUT_MS);
       } catch {
-        if (image instanceof Blob) URL.revokeObjectURL(url);
+        release();
+        if (run !== showRun) return 'replaced'; // a later call took this layer, which ends this decode
         throw new Error('Poster image could not be decoded.');
       }
+      if (run !== showRun) {
+        release();
+        return 'replaced';
+      }
+      // The frame this poster names, decoded before anything changes. A frame that cannot be loaded leaves the one on screen.
+      let ready = null; // { src, window, aspect } to put on with the poster
+      let readyEntry = null;
+      while (settings) {
+        const spec = frameSpec(frameInForce(settings, { poster, session: mine.session, date }), settings);
+        readyEntry = spec.entry;
+        if (spec.src === frame.src) ready = null;
+        else if (!spec.src) ready = noFrame;
+        else if (ready?.src !== spec.src) {
+          ready = null;
+          if (due(spec.src)) {
+            try {
+              ready = await load(spec);
+            } catch {
+              // logged by load()
+            }
+            if (run !== showRun) {
+              release();
+              return 'replaced';
+            }
+            if (ready) continue; // is it still the one named?
+          }
+        }
+        break;
+      }
+      // Nothing may be awaited from here to the change: what is allowed now is what is put on screen.
+      if (allowed && !allowed()) {
+        release();
+        next.removeAttribute('src');
+        return 'refused';
+      }
+      if (ready) putFrame(ready, readyEntry);
       if (image instanceof Blob) objectUrls.set(next, url);
       if (settings?.gapFill === 'crop') cropProfileOf(next); // the focus is worked out before the poster shows, so it never moves after it appears (D233 4)
-      next.classList.add('active');
+      const hadPrev = prev.classList.contains('active');
+      next.alt = poster.title ? `Poster: ${poster.title}` : 'Poster';
+      next.classList.replace('waiting', 'active'); // one change of the layer's class: it was waiting, now it is on
       prev.classList.remove('active');
       // A new poster starts with no art, asked for or drawn: what was held belonged to the poster before (setBackdrop only holds art for the poster on screen).
       shownPoster = poster;
@@ -551,22 +786,34 @@ export function createDisplay(root = document) {
       incomingArt.height = 1;
       // The backdrop changes in the same task as the poster, through the same transition, so the two stay in step.
       swapBackdrop(el.canvases, 1 - front, next, fill === 'blur');
-      // and the gap fill, through the same transition: the matte now, the blur by layout() just below, which knows where it goes
+      // and the gap fill, through the same transition: the matte now, the blur by arrange() just below, which knows where it goes
       swapGapFill(el.gapCanvases, 1 - front, next, gapStyle === 'blur' ? 'none' : gapStyle);
       front = 1 - front;
-      if (settings) layout(); // this poster's shape decides which bands it leaves
       this.currentPoster = poster;
+      session = mine.session;
+      // `moving` from this task until the change has ended, as the fade watch defines the end; never for a change of no length.
+      stopWaiting();
+      moving = transitionFor(settings, { reducedMotion: Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) }).ms > 0;
+      arrange(); // this poster's shape decides which bands it leaves
       this.setTitle(poster, logo ?? null);
+      notify();
 
       const old = objectUrls.get(prev);
+      const first = (settings?.crossfadeMs ?? 0) + 200;
       if (old) {
-        // The image goes when its own fade has ended, not at a time: a slow device may still be fading it.
-        imageWatches.set(prev, afterFade(prev, (settings?.crossfadeMs ?? 0) + 200, () => {
+        // The image goes when its own fade has ended, not at a time: a slow device may still be fading it. That watch ends `moving` too:
+        // one layer is not watched twice.
+        const end = moving && hadPrev ? arrived(movingChange) : null;
+        if (end) movingOn = prev;
+        imageWatches.set(prev, afterFade(prev, first, () => {
           URL.revokeObjectURL(old);
           objectUrls.delete(prev);
           prev.removeAttribute('src');
+          end?.();
         }));
       }
+      if (moving && !movingOn) stopMoving = afterFade(hadPrev ? prev : next, first, arrived(movingChange));
+      return 'shown';
     },
 
     /**
@@ -642,9 +889,12 @@ export function createDisplay(root = document) {
      * the end lasting the remaining time, so it advances between polls with no timer; only a `playing` session moves (paused and buffering sit still).
      * The next poll sets it again, which is where a jump shows (Plex reports `viewOffset` every ~10 s).
      */
-    setNowPlaying(session) {
-      nowPlaying = session ? { session, at: Date.now() } : null;
-      drawNowPlaying(session, 0);
+    setNowPlaying(current) {
+      nowPlaying = current ? { session: current, at: Date.now() } : null;
+      const was = [el.progress.hidden, el.playerLabel.hidden];
+      drawNowPlaying(current, 0);
+      // An overlay works from where the label and the bar are now: one that appeared or went gives a `ctx`, after they are drawn (D250 4).
+      if (!setSession(this.currentPoster ? current : null) && (el.progress.hidden !== was[0] || el.playerLabel.hidden !== was[1])) notify();
     },
 
     /** Draws the last session again under the current settings, moved on by the time since it was drawn while it plays. */
@@ -652,4 +902,5 @@ export function createDisplay(root = document) {
       if (nowPlaying) drawNowPlaying(nowPlaying.session, Date.now() - nowPlaying.at);
     },
   };
+  return api;
 }

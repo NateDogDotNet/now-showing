@@ -684,64 +684,103 @@ contentCase('17 C4M1 limit + slow custom frame in one Save', { settings: seed({ 
   check(`PG-13 + slow custom frame in one Save: title 4 gone while the frame was held (${held} request(s)); allowed poster ${shown} after release`);
 });
 
-// 18. C4I1: the re-check AFTER the image decode. A poster passes the pre-draw check, then a stricter limit is saved
-//    while the browser is still decoding it. The decode is held from inside the page (HTMLImageElement.decode is
-//    wrapped by an init script and parked until the test lets it go), so the window is open for as long as the test
-//    needs. When the decode finishes the poster must be taken straight back down, not left up until the next tick:
-//    the forced tick that follows is itself held at its decode, so only the re-check can clear the screen.
+// 18. C4I1: the limit is asked again AFTER the image decode, in the task that would put the poster on screen (2.6, D247). A poster passes the
+//    pre-draw check, then a stricter limit is saved while the browser is still decoding it. The decode is held from inside the page
+//    (HTMLImageElement.decode is wrapped by an init script and parked until the test lets it go), so the window is open for as long as the test
+//    needs. The waiting poster is never put on. (a) The poster on screen is allowed under the new limit: it stays up, nothing is blocked, and an
+//    allowed one follows. (b) The poster on screen is itself above the new limit: it is taken off at once and the screen is blocked.
 const holdDecodes = (page) =>
   page.addInitScript(() => {
     const real = HTMLImageElement.prototype.decode;
     const hold = (window.__decodeHold = { alt: null, all: false, parked: [] });
+    // A waiting layer has no `alt` yet (D250 1: it comes in the task of the change), so the poster being decoded is named from the words of its
+    // own picture (the mock's posters are SVG text). `hold.alt` and `parked[].alt` are the `alt` that poster gets when it is put on.
+    const blobs = new Map();
+    const address = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (blob) => {
+      const url = address(blob);
+      blobs.set(url, blob);
+      return url;
+    };
+    const altOf = async (src) => {
+      const svg = (await blobs.get(src)?.text()) ?? '';
+      const words = [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]); // the title's lines, then the year
+      return `Poster: ${words.slice(0, -1).join(' ')}`;
+    };
     HTMLImageElement.prototype.decode = function () {
-      if (!(hold.all || (hold.alt && this.alt === hold.alt))) return real.call(this);
-      return new Promise((resolve, reject) => hold.parked.push({ alt: this.alt, go: () => real.call(this).then(resolve, reject) }));
+      if (!this.classList.contains('poster-layer') || !(hold.all || hold.alt)) return real.call(this);
+      return altOf(this.src).then((alt) => {
+        if (!(hold.all || alt === hold.alt)) return real.call(this);
+        return new Promise((resolve, reject) => hold.parked.push({ alt, go: () => real.call(this).then(resolve, reject) }));
+      });
     };
   });
 const parkedAlts = (page) => page.evaluate(() => window.__decodeHold.parked.map((p) => p.alt));
 const releaseDecodes = (page) => page.evaluate(() => window.__decodeHold.parked.splice(0).forEach((p) => p.go()));
 
+const blocked = (page) => page.evaluate(() => document.body.classList.contains('poster-blocked'));
+/** Waits until a decode is parked, asking for the next poster now and then (unless it is to follow by itself); returns what is parked. */
+async function parkedPoster(page, { ask = true } = {}) {
+  let parked = await parkedAlts(page);
+  for (let i = 0; i < 300 && !parked.length; i++) {
+    if (ask && i % 5 === 0) await page.evaluate(() => document.querySelector('[data-action="refresh"]')?.click());
+    await page.waitForTimeout(50);
+    parked = await parkedAlts(page);
+  }
+  return parked;
+}
+
 contentCase('18 C4I1 limit saved during a poster decode', { settings: seed({ randomPoolSize: 4 }) }, async ({ page, app }) => {
+  await recordActiveAlts(page);
   await holdDecodes(page);
   await page.goto(app.url);
   await posterShown(page);
-  await page.evaluate((alt) => (window.__decodeHold.alt = alt), `Poster: ${TITLES[3]}`); // title 4 (R)
-  let parked = [];
-  for (let i = 0; i < 300 && !parked.length; i++) {
-    if (i % 5 === 4) await page.evaluate(() => document.querySelector('[data-action="refresh"]')?.click());
-    await page.waitForTimeout(100);
-    parked = await parkedAlts(page);
-  }
-  assert.deepEqual(parked.map(titleNo), [4], 'title 4 passed the pre-draw check and its decode is parked');
-  assert.notEqual(titleNo(await activeAlt(page)), 4, 'title 4 is not on screen yet');
 
+  // (a) An allowed poster is on screen and title 4 (R) is waiting.
+  await page.evaluate((alt) => (window.__decodeHold.alt = alt), `Poster: ${TITLES[3]}`);
+  assert.deepEqual((await parkedPoster(page)).map(titleNo), [4], 'title 4 passed the pre-draw check and its decode is parked');
+  const stays = titleNo(await activeAlt(page));
+  assert.ok([1, 2, 3, 6].includes(stays), `an allowed poster is on screen (${stays})`);
+  await page.evaluate(() => window.__activeAlts.clear());
   await setHouseholdLimitInUI(page);
   await page.waitForFunction(() => !document.getElementById('settings').open);
   assert.equal((await storedSettings(page)).maxContentRating, 'PG-13');
-  // From now on every other decode (the forced tick's) is parked too; then title 4's decode finishes.
+  // From now on every other decode (the next poster's) is parked too; then title 4's decode finishes.
   await page.evaluate(() => {
     window.__decodeHold.alt = null;
     window.__decodeHold.all = true;
   });
   await releaseDecodes(page);
-
-  // The forced tick has picked its replacement and parked at its decode: nothing else can have cleared title 4.
-  parked = [];
-  for (let i = 0; i < 100 && !parked.length; i++) {
-    await page.waitForTimeout(50);
-    parked = await parkedAlts(page);
-  }
-  assert.equal(parked.length, 1, 'the forced tick is parked at its own decode');
-  assert.ok([1, 2, 3, 6].includes(titleNo(parked[0])), `and it is an allowed poster (${parked[0]})`);
-  assert.equal(await activeCount(page), 0, `title 4 was taken down after its decode (on screen: ${titleNo(await activeAlt(page))})`);
-  assert.equal(await page.evaluate(() => document.body.classList.contains('poster-blocked')), true, 'the screen is blocked');
-
+  const next = await parkedPoster(page, { ask: false }); // it follows by itself
+  assert.ok(next.length === 1 && [1, 2, 3, 6].includes(titleNo(next[0])), `the next one is an allowed poster (${next})`);
+  assert.equal(titleNo(await activeAlt(page)), stays, 'the allowed poster stays up');
+  assert.equal(await blocked(page), false, 'and the screen is not blocked');
   await page.evaluate(() => (window.__decodeHold.all = false));
   await releaseDecodes(page);
-  // The take-down after the decode is asserted above. What comes next is any allowed poster, not necessarily the one
-  // that was parked: a revoked layer image can make that decode fail and the tick fall back to another cached poster.
   await waitForAllowedTitle(page);
-  check(`PG-13 saved during title 4's decode: taken down once decoded (nothing on screen while the forced tick was held); then an allowed poster (${titleNo(await activeAlt(page))})`);
+  assert.ok((await everActive(page)).every((alt) => titleNo(alt) !== 4), 'title 4 was never active');
+
+  // (b) A poster above the new limit is on screen and another is waiting: the household takes only R and TV-MA titles.
+  await patchSettings(page, { maxContentRating: '', ratings: ['R', 'TV-MA'], randomPoolSize: 100 });
+  await page.reload();
+  await posterShown(page);
+  const above = titleNo(await activeAlt(page));
+  assert.ok([4, 5, 7].includes(above), `a title above PG-13 is on screen (${above})`);
+  await page.evaluate(() => (window.__decodeHold.all = true));
+  const waiting = await parkedPoster(page);
+  assert.equal(waiting.length, 1, 'another is waiting');
+  await page.evaluate(() => window.__activeAlts.clear());
+  await setHouseholdLimitInUI(page);
+  await page.waitForFunction(() => !document.getElementById('settings').open);
+  assert.equal(await activeCount(page), 0, `the poster on screen is taken off at once (on screen: ${titleNo(await activeAlt(page))})`);
+  assert.equal(await blocked(page), true, 'the screen is blocked');
+  await page.evaluate(() => (window.__decodeHold.all = false));
+  await releaseDecodes(page);
+  await page.waitForSelector('#empty:not([hidden])'); // the ticks after it have ended: nothing under PG-13 is left to draw
+  assert.equal((await everActive(page)).includes(waiting[0]), false, `the waiting poster was never active (${waiting[0]})`);
+  assert.equal(await activeCount(page), 0);
+  assert.equal(await blocked(page), true);
+  check(`PG-13 saved during a decode: allowed poster ${stays} stays and title 4 is never up; with title ${above} on screen it is taken off, the screen blocked, and the waiting one never up`);
 });
 
 // 19. C6I1 (D29): importing settings in the dialog, and Cancel, never put an above-limit poster on screen. PG-13 is

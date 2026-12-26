@@ -48,6 +48,12 @@
 //   companyIds     TMDB production company ids (text): every TMDB title's details read names its companies (D215 1), so a pool title or a pinned title carries them; left off when TMDB lists none
 //   viewCount, audienceRating, rating    what weighting reads (R-SEL-2); left off when the server sent nothing usable
 //   tmdbId, tmdbType  the title's TMDB id (digits, as text) and 'movie' or 'tv', only when the server's metadata names exactly one; an episode has none
+//   itemType       'movie', 'show' or 'episode'; left off for any other type (not `kind`, which Play now reads)
+//   releaseDate, addedAt, tagline, cast, criticScore   the title's own, in the forms titleFields() (js/poster-cache.js) keeps: `YYYY-MM-DD`, ms, text of at most
+//                  200 characters, 1 to 3 names, 1 to 100. Each is left off when the server sends nothing usable, and an episode carries none of them
+//   seriesKey      an episode's series by the server's own id, never scoped and never the episode's own id
+//   seriesTmdbId, seriesCriticScore, seriesAudienceRating   an episode's series (Jellyfin and Emby, from the series item `sessions()` reads; never Plex)
+// js/main.js adds `serverIdent` (the Plex server's own identifier) to a Plex poster while `showQr` is on (C12).
 // The engine adds `libraryKey` and `members` to the pool posters it draws; the adapter does not.
 // A server-side rating filter in pool() or sourceItems() is an optimisation only: the engine checks every poster against
 // the household limit itself (D5), whatever an adapter returns.

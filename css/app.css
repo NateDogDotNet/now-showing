@@ -71,8 +71,10 @@ body.still.hide-cursor, body.still.hide-cursor * { cursor: none !important; }
   transition: opacity var(--fade-ms) ease;
 }
 .poster-layer.active { opacity: 1; }
+/* A poster that waits for its decode, its frame or the limit is never painted, at any opacity (display.js takes the class off in the task that puts it on). */
+.poster-layer.waiting { opacity: 0; transition: none; }
 /* A poster that is above the household limit is taken off the screen at once, without the fade (K20). */
-body.poster-blocked .poster-layer, body.poster-blocked .title-card, body.poster-blocked .player-label, body.poster-blocked .progress, body.poster-blocked .fill-canvas, body.poster-blocked .gap-fill, body.poster-blocked .info-panel { opacity: 0; transition: none; visibility: hidden; }
+body.poster-blocked .poster-layer, body.poster-blocked .title-card, body.poster-blocked .player-label, body.poster-blocked .progress, body.poster-blocked .fill-canvas, body.poster-blocked .gap-fill, body.poster-blocked .info-panel, body.poster-blocked #caption, body.poster-blocked #info-caption, body.poster-blocked #qr { opacity: 0; transition: none; visibility: hidden; }
 /* A poster still fading out when the limit is tightened is hidden at once, not faded (C7M1). */
 .poster-layer.cut:not(.active) { opacity: 0; transition: none; }
 /* Its backdrop goes with it (display.js mirrors .cut onto the paired canvas), or a blurred copy of a disallowed title would fade on. */

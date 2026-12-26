@@ -896,3 +896,98 @@ test('random() tries each entry once and returns null when every stored image is
   assert.equal(await pc.random(), null);
   assert.equal(f.calls.match, 4);
 });
+
+// ---- the 2.6 fields ----
+
+const film = (ratingKey, extra = {}) => ({ ratingKey, title: `T${ratingKey}`, year: '1999', thumb: `/t/${ratingKey}`, contentRating: 'PG', ...extra });
+/** An entry as 2.5 wrote it: none of the new fields. */
+const old25 = (ratingKey) => ({ ratingKey, title: `T${ratingKey}`, year: '1999', thumb: `/t/${ratingKey}`, contentRating: 'PG', width: 600, height: 900, savedAt: Date.now() });
+const stored = async (poster) => {
+  const pc = createPosterCache({ storage: memoryStorage(), caches: fakeCaches().caches });
+  await pc.put(poster, blob(), size(600));
+  return (await pc.random()).poster;
+};
+const refreshed = async (poster) => {
+  const storage = memoryStorage();
+  storage.setItem('plexPoster.posterIndex', JSON.stringify([old25(poster.ratingKey)]));
+  const f = fakeCaches();
+  await (await f.caches.open()).put(new URL(`/__posters__/${encodeURIComponent(poster.ratingKey)}`, 'http://localhost').toString(), new Response('x'));
+  const pc = createPosterCache({ storage, caches: f.caches });
+  pc.refreshRatings([poster]);
+  return (await pc.random()).poster;
+};
+const pick = (p, keys) => Object.fromEntries(keys.filter((k) => k in p).map((k) => [k, p[k]]));
+const TITLE = { releaseDate: '1999-03-31', addedAt: 1_700_000_000_000, tagline: 'A line.', cast: ['Ann', 'Bo'], criticScore: 87 };
+
+test('a cached poster keeps its 2.6 fields and an entry from 2.5 has none', async () => {
+  const keys = Object.keys(TITLE);
+  assert.deepEqual(pick(await stored(film('1', TITLE)), keys), TITLE);
+  assert.deepEqual(pick(await refreshed(film('1', TITLE)), keys), TITLE);
+  const storage = memoryStorage();
+  storage.setItem('plexPoster.posterIndex', JSON.stringify([old25('1')]));
+  const f = fakeCaches();
+  await (await f.caches.open()).put(new URL('/__posters__/1', 'http://localhost').toString(), new Response('x'));
+  const got = (await createPosterCache({ storage, caches: f.caches }).random()).poster;
+  assert.deepEqual(pick(got, [...keys, 'itemType', 'audienceRating', 'tmdbId', 'serverIdent']), {});
+  // A later draw that says nothing keeps what the entry has.
+  const pc = createPosterCache({ storage: memoryStorage(), caches: fakeCaches().caches });
+  await pc.put(film('1', TITLE), blob(), size(600));
+  await pc.put(film('1'), blob(), size(600));
+  assert.deepEqual(pick((await pc.random()).poster, keys), TITLE);
+});
+
+test('a cached poster keeps what its code needs', async () => {
+  const cases = [
+    [film('1', { itemType: 'movie', tmdbId: '2001', tmdbType: 'movie' }), ['itemType', 'tmdbId', 'tmdbType']],
+    [film('tv:1399', { itemType: 'show', tmdbId: '1399', tmdbType: 'tv' }), ['itemType', 'tmdbId', 'tmdbType']],
+    [film('3', { itemType: 'movie', serverIdent: 'abc' }), ['itemType', 'serverIdent']],
+    [film('4', { itemType: 'episode', seriesKey: '4', episodeRating: true, contentRating: 'TV-G' }), ['itemType', 'seriesKey']],
+    [film('5', { itemType: 'episode', seriesKey: '5', seriesTmdbId: '77', episodeRating: true }), ['itemType', 'seriesKey', 'seriesTmdbId']],
+  ];
+  for (const [poster, keys] of cases) {
+    const want = pick(poster, keys);
+    assert.equal(Object.keys(want).length, keys.length);
+    assert.deepEqual(pick(await stored(poster), keys), want, `put ${poster.ratingKey}`);
+    assert.deepEqual(pick(await refreshed(poster), keys), want, `refresh ${poster.ratingKey}`);
+  }
+  // The server's identifier can be learnt after the entry was stored, or before it is.
+  const pc = createPosterCache({ storage: memoryStorage(), caches: fakeCaches().caches });
+  await pc.put(film('3'), blob(), size(600));
+  pc.noteServerIdent('3', 'late');
+  assert.equal(pc.entries()[0].serverIdent, 'late');
+  pc.noteServerIdent('9', 'early');
+  await pc.put(film('9'), blob(), size(600));
+  assert.equal(pc.entries().find((e) => e.ratingKey === '9').serverIdent, 'early');
+  await pc.clear();
+  await pc.put(film('9'), blob(), size(600));
+  assert.equal('serverIdent' in pc.entries()[0], false, 'a cleared cache forgets it');
+  // A server that leaves the list takes what was learnt of it, an identifier still waiting for its entry too.
+  pc.noteServerIdent('@jf-1/7', 'gone');
+  await pc.clearServer({ id: 'jf-1', carried: false });
+  await pc.put(film('@jf-1/7', { thumb: '@jf-1//t/7' }), blob(), size(600));
+  assert.equal('serverIdent' in pc.entries().find((e) => e.ratingKey === '@jf-1/7'), false, 'a cleared server is forgotten');
+});
+
+test('a cached poster keeps what its score line needs', async () => {
+  const only = film('1', { audienceRating: 8.1, itemType: 'movie' });
+  for (const poster of [only, film('movie:5', { audienceRating: 8.1, itemType: 'movie', tmdbId: '5', tmdbType: 'movie' }), film('a1', { audienceRating: 8.1, itemType: 'movie' })]) {
+    assert.equal((await stored(poster)).audienceRating, 8.1, `put ${poster.ratingKey}`);
+    assert.equal((await refreshed(poster)).audienceRating, 8.1, `refresh ${poster.ratingKey}`);
+  }
+  const scores = { seriesAudienceRating: 7.4, seriesCriticScore: 66 };
+  for (const rated of [{ episodeRating: true }, { seriesRating: 'TV-PG' }]) {
+    const episode = film('s1', { itemType: 'episode', seriesKey: 's1', audienceRating: 9.1, ...scores, ...rated });
+    for (const got of [await stored(episode), await refreshed(episode)]) {
+      assert.deepEqual(pick(got, ['seriesAudienceRating', 'seriesCriticScore', 'audienceRating']), scores);
+    }
+  }
+  // An entry that held a film's own score loses it when the key turns out to be an episode's series.
+  const pc = createPosterCache({ storage: memoryStorage(), caches: fakeCaches().caches });
+  await pc.put(film('s1', { audienceRating: 5, releaseDate: '1999-03-31', itemType: 'show' }), blob(), size(600));
+  await pc.put(film('s1', { itemType: 'episode', audienceRating: 9.1, episodeRating: true }), blob(), size(600));
+  assert.deepEqual(pick(pc.entries()[0], ['audienceRating', 'releaseDate']), {});
+  // A rating of the episode alone still changes nothing about the stored rating (D75).
+  pc.refreshRatings([film('s1', { itemType: 'episode', seriesKey: 's1', contentRating: 'R', episodeRating: true })]);
+  assert.equal(pc.entries()[0].contentRating, 'PG', 'the stored rating is the one it had');
+  assert.equal(pc.entries()[0].seriesKey, 's1');
+});

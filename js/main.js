@@ -3,16 +3,19 @@
 import { createArtwork, logosIn } from './artwork.js';
 import { createBackoff } from './backoff.js';
 import { createBrightnessTimer } from './brightness-timer.js';
+import { createCaption } from './captions.js';
 import { createDisplay } from './display.js';
 import { GAP_BACKDROP_REQUEST } from './fill.js';
 import { createEngine } from './engine.js';
 import { createHelper } from './helper.js';
+import { createInfoCaption } from './info-caption.js';
 import { cornerZone, createHold, HOLD_MS, inZone, REVEAL_MS, shouldResetPin } from './kiosk.js';
 import { createPinGate } from './pin-gate.js';
 import { createSource, createSources, needsSources, readPlayers, readServerId, serverTypeOf, signInFlow } from './sources/index.js';
 import { createPosterCache } from './poster-cache.js';
 import { createChooser, createPlayNow, onBothLists, showsButton } from './play-now.js';
 import { createPosterPin } from './poster-pin.js';
+import { createQr } from './qr.js';
 import { allows } from './ratings.js';
 import { createReload, takeCarriedPlayback } from './reload.js';
 import { requestSize } from './layout.js';
@@ -39,10 +42,17 @@ const cache = createPosterCache({ storage, limit: () => state.settings.posterCac
 const logoStorage = { getItem: (k) => storage.getItem(k === 'plexPoster.posterIndex' ? 'plexPoster.logoIndex' : k), setItem: (k, v) => storage.setItem(k === 'plexPoster.posterIndex' ? 'plexPoster.logoIndex' : k, v), removeItem: (k) => storage.removeItem(k === 'plexPoster.posterIndex' ? 'plexPoster.logoIndex' : k) };
 const logoCache = createPosterCache({ storage: logoStorage, limit: () => state.settings.posterCacheLimit, caches: logosIn(globalThis.caches) }); // its blobs are in a store of their own: clearing one cache never deletes the other's blobs
 const artwork = createArtwork({ cache, logoCache, getSettings: () => state.settings, log }); // TMDB poster art (R-ART-1) and title logos (R-ART-2) for a poster with a TMDB id, when chosen and a key is set
-const display = createDisplay();
+const display = createDisplay(document, { log });
 const helper = createHelper({ log });
 const clientIdValue = getClientId(storage);
 const $ = (id) => document.getElementById(id);
+// The overlays of the stage (2.6): each gets the display's `ctx`, and one that throws never keeps another from it. They are registered before the first apply.
+const overlays = [
+  createCaption({ el: $('caption') }),
+  createInfoCaption({ el: $('info-caption'), titleCard: $('title-card'), playerLabel: $('player-label'), progress: $('progress'), qr: $('qr') }),
+  createQr({ el: $('qr'), getClient: () => client, log }),
+];
+for (const overlay of overlays) display.onLayout((ctx) => overlay.update(ctx));
 
 const state = {
   settings: load(storage).settings,
@@ -57,6 +67,7 @@ const state = {
   wakeLock: null,
   busy: false,
   forceAfter: false, // a forced tick was asked for while one was running; it runs when that one ends
+  retryRefused: false, // the last poster was refused at the draw: the next tick draws another even though the one on screen is not due
   asleep: false,
   sleepWhy: '', // 'schedule' | 'idle' | 'manual wake' | ''
   playing: false, // the last poll saw a matching session (only polled while sleep needs it)
@@ -72,6 +83,7 @@ const state = {
 };
 
 let client = null;
+let clientSettings = null; // the settings `client` was built with: the servers it asks, which a Save may already have changed in `state.settings`
 let engine = null;
 let lastDrawAt = -Infinity; // performance.now() of the last poster draw: its crossfade may still be running
 let pinResetFlag = false; // config.json served {"resetPin": true} on this load
@@ -90,6 +102,7 @@ let sourceError = null; // why no client could be built for a configured display
 
 function rebuildClient() {
   const s = state.settings;
+  clientSettings = s;
   sourceError = null;
   try {
     // One server, the one carried over from 2.4.0, is the adapter itself: nothing differs from 2.4.0. Several servers (or a first one told apart by its id) are one source over them all.
@@ -140,7 +153,10 @@ const cachedBlobs = new WeakSet(); // blobs served from the poster cache (not fr
  * slot names a profile, that profile's selection, weighting, now-playing rule and frame. Every reader of the limit, the selection or the
  * frame in this file calls this; `state.settings.maxContentRating` is only the base limit and is not read for a decision.
  */
-const inForceSettings = () => resolveSettings(state.settings, new Date());
+// The once-a-second check reads the clock once (C15): while the limit watch runs, everything here reads that same instant.
+let checkDate = null;
+const clockNow = () => checkDate ?? new Date();
+const inForceSettings = () => resolveSettings(state.settings, clockNow());
 const limitNow = () => inForceSettings().maxContentRating;
 
 /** May this poster stay on screen under the current settings? A pinned poster is exempt (D5), and so is a now-playing one unless `limitNowPlaying` is on. */
@@ -186,7 +202,7 @@ function blockPoster() {
     img.classList.remove('active');
     img.alt = '';
   });
-  display.currentPoster = null;
+  display.dropPoster(); // the overlays have no poster in this task
   display.dropBackdrop(); // the gap fill's backdrop art goes with the poster it belongs to
   display.setTitle(null);
   display.setNowPlaying(null);
@@ -204,12 +220,14 @@ function enforceOnScreen() {
 // limit takes the poster off at once, exactly as a Save does, and a forced tick draws its replacement; a looser one waits for the next rotation.
 const limitWatch = createLimitWatch({
   getSettings: () => state.settings,
+  now: clockNow,
   onChange: () => {
     enforceOnScreen();
     // A boundary that changes the profile (D117 7): a poster the new profile's selection does not allow comes off at once, as one above
     // the limit does; an allowed one stays. This comes before the frame is applied, which may wait on a custom image.
     if (display.currentPoster && !inSelectionNow(display.currentPoster)) blockPoster();
-    display.apply(inForceSettings()).catch((err) => log.warn(err.message)); // a new frame applies without a reload; weighting and the pool follow at the next draw
+    const date = clockNow();
+    display.apply(resolveSettings(state.settings, date), date).catch((err) => err.logged || log.warn(err.message)); // a new frame applies without a reload; weighting and the pool follow at the next draw
     // A boundary replaces the poster on screen only when it is no longer allowed (D105): an allowed poster stays, paused or not,
     // and a looser limit takes effect at the next rotation (the pool key already follows the limit in force).
     if (display.currentPoster) return;
@@ -229,28 +247,76 @@ function updateNowPlaying() {
   display.setNowPlaying(live ? session : null);
 }
 
+// The server identifiers read in this page (C12), by server: the answer, or the read under way.
+const serverIdents = new Map();
+
 /**
- * Draws a poster, but only if the CURRENT settings still allow it (R4): the limit may have been tightened while
- * the image was downloading or decoding. Returns false, drawing nothing, when it is not allowed; the caller
- * must then not mark it shown (the next tick picks another). A successful draw ends a block.
+ * While `showQr` is on, a Plex poster carries its server's own identifier (the code of the poster names the server by it): read once per
+ * server per page, put on the poster and in its cache entry. It never holds a poster back; a read that failed is tried at the next poster.
+ */
+function syncServerIdent(poster) {
+  if (!state.settings.showQr || !poster || !client) return;
+  // The server that is asked, whatever a Save has stored since (D250 7).
+  const asked = () => serverList(clientSettings).find((entry) => belongsTo(poster.ratingKey, entry));
+  const keyOf = (entry) => `${entry?.id}|${entry?.url}`;
+  const server = asked();
+  if (server?.type !== 'plex') return;
+  const key = keyOf(server);
+  let read = serverIdents.get(key);
+  if (!read) {
+    read = { value: '' };
+    serverIdents.set(key, read);
+    read.answer = client.machineIdentifier({ id: poster.ratingKey }).then(
+      (ident) => (read.value = ident),
+      () => {
+        serverIdents.delete(key);
+        log.warn('Could not read the server identifier; it is asked again at the next poster.');
+        return '';
+      },
+    );
+  }
+  const put = (ident) => {
+    poster.serverIdent = ident;
+    cache.noteServerIdent(poster.ratingKey, ident);
+  };
+  if (read.value) return put(read.value); // known: the poster's first `ctx` has it
+  read.answer.then((ident) => {
+    if (!ident || keyOf(asked()) !== key) return; // the address changed while it was asked: the answer is of another server (D251 3)
+    put(ident);
+    if (display.currentPoster === poster) display.layout(); // the overlays have it now
+  });
+}
+
+/** May this poster be put on screen under the settings in force now? */
+const mayShow = (poster) => allowedOnScreen(poster) && inSelectionNow(poster);
+
+/**
+ * Draws a poster, but only if the CURRENT settings still allow it (R4): the limit may have been tightened while the image was downloading or
+ * decoding, or its frame was loading, so the display asks again in the task that would put it on screen. Returns `'shown'`; `'refused'` when
+ * it is not allowed (nothing is drawn; the caller must not mark it shown, and picks another soon); or `'replaced'` when a later draw took its
+ * place. A successful draw ends a block.
  */
 async function showPoster(poster, image, logo = null, asked = logoKey(state.settings)) {
-  if (!allowedOnScreen(poster) || !inSelectionNow(poster)) return false; // a draw that finishes after a boundary meets the selection in force now (D120 6)
-  document.querySelectorAll('.poster-layer.cut').forEach((img) => img.classList.remove('cut'));
+  if (!mayShow(poster)) return 'refused'; // a draw that finishes after a boundary meets the selection in force now (D120 6)
   const outgoing = display.currentPoster;
-  await display.show(poster, image, { logo });
+  const playing = engine?.session;
+  const session = poster.source === 'now-playing' && playing?.ratingKey === poster.ratingKey ? playing : null;
+  syncServerIdent(poster);
+  const result = await display.show(poster, image, { logo, session, allowed: () => mayShow(poster) });
+  if (result !== 'shown') {
+    if (result === 'refused') enforceOnScreen(); // the poster on screen may be above the new limit too
+    return result;
+  }
   logoAsked = { poster, key: asked }; // the settings the logo was asked under, taken before it was fetched: a save during the fetch leaves it differing from the settings now
   if (asked !== logoKey(state.settings)) void syncLogo(); // so ask again now, under the settings now
   lastDrawAt = performance.now();
-  if (!allowedOnScreen(poster) || !inSelectionNow(poster)) {
-    blockPoster(); // the limit was tightened, or the selection changed, during the decode
-    return false;
-  }
+  // Only now: a layer the limit cut, and a blocked screen, stay so until the task that put the new poster on.
+  document.querySelectorAll('.poster-layer.cut').forEach((img) => img.classList.remove('cut'));
   outgoingPoster = outgoing;
-  cutOutgoing(); // the limit may have been tightened during the decode, with the old poster now fading out
+  cutOutgoing(); // the limit may have been tightened during the wait, with the old poster now fading out
   document.body.classList.remove('poster-blocked');
   syncPlayNow();
-  return true;
+  return result;
 }
 
 /** What the logo of the poster on screen was last asked for under, so a change of settings that leaves it the same asks nothing more (one logo request per shown title). */
@@ -345,13 +411,18 @@ async function tick({ force = false, notify = false } = {}) {
     return;
   }
   state.busy = true;
+  let refused = false; // a poster was fetched but the limit no longer allows it
   try {
     const sessions = await sleepControl.pollPlayback(); // fetched once; decide() reuses it
     const sessionsError = state.pollError; // a failed poll is not repeated by decide() (C8M1)
     // Asleep (or the TV still waking, the wake having begun during the poll above): Plex is polled, but no poster
     // is chosen, fetched or shown; the end of the TV wake ticks again.
-    const decision = state.asleep || state.tvWaking ? null : await engine.decide({ force: force || document.body.classList.contains('poster-blocked'), sessions, sessionsError });
-    let refused = false; // a poster was fetched but the limit no longer allows it
+    const polled = !(state.asleep || state.tvWaking);
+    const deciding = engine;
+    const decision = polled ? await deciding.decide({ force: force || state.retryRefused || document.body.classList.contains('poster-blocked'), sessions, sessionsError }) : null;
+    // The session of the poster on screen is over (C14): the overlays hear it now, before anything waits for an image or a frame.
+    const shown = display.currentPoster;
+    if (polled && shown?.source === 'now-playing' && deciding.session?.ratingKey !== shown.ratingKey) display.endSession();
     if (decision) {
       cache.refreshRatings([decision.poster], { checked: new Set([decision.poster.ratingKey]) }); // seen online: its stored rating follows Plex (C7M2); read just now
       const asked = logoKey(state.settings); // what the logo is asked under: taken here, not at the draw
@@ -360,8 +431,9 @@ async function tick({ force = false, notify = false } = {}) {
       let drawn = false;
       if (!state.asleep) {
         try {
-          drawn = await showPoster(decision.poster, image, logo, asked);
-          refused = !drawn;
+          const result = await showPoster(decision.poster, image, logo, asked);
+          drawn = result === 'shown';
+          refused = result === 'refused';
         } catch (err) {
           if (!cachedBlobs.has(image)) throw err;
           // The cached copy will not decode: drop it and download once (no retry loop).
@@ -370,8 +442,9 @@ async function tick({ force = false, notify = false } = {}) {
           image = await fetchImage(decision.poster, { skipCache: true });
           if (!state.asleep) {
             // (Sleep may have begun during this second download too.)
-            drawn = await showPoster(decision.poster, image, logo, asked); // the retry keeps the logo that was fetched
-            refused = !drawn;
+            const result = await showPoster(decision.poster, image, logo, asked); // the retry keeps the logo that was fetched
+            drawn = result === 'shown';
+            refused = result === 'refused';
           }
         }
       }
@@ -388,6 +461,7 @@ async function tick({ force = false, notify = false } = {}) {
     state.lastError = '';
     backoff.reset();
     showEmpty(false);
+    state.retryRefused = refused;
     schedule(refused ? REFUSED_RETRY_MS : intervalMs());
   } catch (err) {
     await handleFailure(err, { notify });
@@ -397,7 +471,8 @@ async function tick({ force = false, notify = false } = {}) {
     updatePinButton();
     if (state.forceAfter) {
       state.forceAfter = false;
-      tick({ force: true });
+      // After a refusal the next poster is taken after REFUSED_RETRY_MS (C8), by the tick scheduled above; a paused display has none.
+      if (!refused || state.paused) tick({ force: true });
     }
   }
 }
@@ -433,7 +508,8 @@ async function handleFailure(err, { notify = false } = {}) {
       if (!cached) break;
       try {
         const asked = logoKey(state.settings);
-        if (!(await showPoster(cached.poster, cached.blob, await fetchLogo(cached.poster), asked))) continue; // no longer allowed: not drawn, not shown
+        const result = await showPoster(cached.poster, cached.blob, await fetchLogo(cached.poster), asked);
+        if (result !== 'shown') continue; // no longer allowed: not drawn, not shown
       } catch {
         log.warn(`Cached poster "${cached.poster.title}" is unreadable; dropping it.`);
         await cache.delete(cached.poster.ratingKey).catch(() => {});
@@ -467,18 +543,34 @@ async function handleFailure(err, { notify = false } = {}) {
 
 // Their code is in js/sleep-control.js, tv-power.js, reload.js and brightness-timer.js; the timers start here, in this order.
 const brightness = createBrightnessTimer({ display, getSettings: () => state.settings });
-const reload = createReload({ state, storage, log, getLastDrawAt: () => lastDrawAt });
-setInterval(reload.dailyReloadTick, 1000);
-const tv = createTvPower({ state, helper, tick, diagnosticsOpen: () => $('diagnostics').open, renderDiagnostics });
-const sleepControl = createSleepControl({ state, log, $, tick, syncFirstRun, tv, reload, brightness, getClient: () => client, getEngine: () => engine });
-// One timer serves both once-a-second checks (the page has no more one-second timers than it had before the limit watch). The limit watch
-// runs first, in its own try/catch, so an error in either can never skip the other.
-setInterval(() => {
+/**
+ * One reading of the clock serves the whole check (C15): the limit watch first, which applies the settings of a new day or slot, then the
+ * display's own check with the same date. Each has its own guard, so neither skips the other or the sleep check that follows.
+ */
+function checkClock() {
+  const date = new Date();
+  checkDate = date;
   try {
     limitWatch.check();
   } catch (err) {
     log.warn(`Limit check failed: ${err.message}`);
+  } finally {
+    checkDate = null;
   }
+  try {
+    display.checkFrame(date);
+  } catch (err) {
+    log.warn(`Frame check failed: ${err.message}`);
+  }
+}
+const reload = createReload({ state, storage, log, getLastDrawAt: () => lastDrawAt });
+setInterval(reload.dailyReloadTick, 1000);
+const tv = createTvPower({ state, helper, tick, diagnosticsOpen: () => $('diagnostics').open, renderDiagnostics });
+const sleepControl = createSleepControl({ state, log, $, tick, syncFirstRun, tv, reload, brightness, getClient: () => client, getEngine: () => engine });
+// One timer serves both once-a-second checks (the page has no more one-second timers than it had before the limit watch). The clock check
+// runs first and guards each of its parts (checkClock), so an error in it can never skip the sleep check.
+setInterval(() => {
+  checkClock();
   sleepControl.evaluateSleep();
 }, 1000);
 sleepControl.listenForManualWake();
@@ -646,12 +738,20 @@ const readId = (type, url) => readServerId(type, url, { clientId: clientIdValue,
  * other key of a preview is the saved one. tests/e2e/settings-sheet.spec.mjs compares this list with those controls.
  */
 const LIVE_KEYS = [
+  'captionPlayer',
+  'captions',
+  'comingSoonDays',
   'controlLabels',
   'customFrameUrl',
   'fillMode',
   'frameBrightness',
+  'frameComingSoon',
   'frameId',
+  'frameNowPlaying',
+  'frameRotation',
+  'frameRotationFrames',
   'gapFill',
+  'infoCaption',
   'nightDim',
   'nightDimEnd',
   'nightDimLevel',
@@ -661,10 +761,12 @@ const LIVE_KEYS = [
   'posterOffsetX',
   'posterOffsetY',
   'posterScale',
+  'qrAllowLan',
   'rotation',
   'showMeta',
   'showPlayer',
   'showProgress',
+  'showQr',
   'showTitle',
 ];
 
@@ -698,6 +800,9 @@ async function applySettings(next, { persist = true, preview = false, restartIdl
       const early = earlySettings(prev, next);
       state.settings = save(storage, early);
       enforceOnScreen();
+      // The overlays have the early settings now, not when the servers have answered (C13).
+      const date = clockNow();
+      display.apply(resolveSettings(state.settings, date), date).catch((err) => err.logged || log.warn(err.message));
     }
     settled = await settleServers(prev, next, readId);
     lastSettled = { settled, before: serverList(prev) };
@@ -715,13 +820,14 @@ async function applySettings(next, { persist = true, preview = false, restartIdl
   applyControlLabels();
   brightness.evaluate(); // live preview and Save both show at once
   // Whatever is on screen is re-checked against the settings now in force on EVERY apply, previews and Cancel
-  // included, even offline (K20, D29). This comes BEFORE the frame is applied, because a custom frame's load has no
-  // timeout and must not keep an above-limit poster on screen.
+  // included, even offline (K20, D29). This comes BEFORE the frame is applied, because a custom frame's load may take
+  // up to 20 s and must not keep an above-limit poster on screen.
   enforceOnScreen();
   try {
-    await display.apply(inForceSettings()); // the frame in force: the profile's while a slot names one
+    const date = clockNow();
+    await display.apply(resolveSettings(state.settings, date), date); // the frame in force: the profile's while a slot names one
   } catch (err) {
-    log.warn(err.message);
+    if (!err.logged) log.warn(err.message);
     if (!preview) toast(err.message);
   }
   syncLogo(); // Title as logo turned on (or the title card, the key, the language changed) with a poster on screen: its logo is asked for once
@@ -1422,7 +1528,7 @@ async function updateWakeLock() {
 document.addEventListener('visibilitychange', () => {
   updateWakeLock();
   if (document.visibilityState === 'visible') brightness.evaluate();
-  if (document.visibilityState === 'visible') limitWatch.check(); // a hidden tab's timers are slowed: catch up with the clock now
+  if (document.visibilityState === 'visible') checkClock(); // a hidden tab's timers are slowed: catch up with the clock now
   if (document.visibilityState === 'visible' && !state.paused && state.nextAt && Date.now() >= state.nextAt - 1000) tick();
 });
 window.addEventListener('online', () => {
