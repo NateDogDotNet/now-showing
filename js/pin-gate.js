@@ -14,9 +14,9 @@ export function createPinGate({ dialog, storage, getSettings }) {
 
   /**
    * The ONE PIN check. True at once when no PIN is set; otherwise the PIN dialog decides. Settings, Diagnostics, import,
-   * Reset everything, the token reveal and the token export all ask here.
+   * Reset everything, the token reveal and the token export all ask here. `what` ends the prompt's title: "Enter PIN to <what>".
    */
-  const requestPin = () => (getSettings().settingsPinHash ? prompt.verify() : Promise.resolve(true));
+  const requestPin = (what) => (getSettings().settingsPinHash ? prompt.verify(what) : Promise.resolve(true));
 
   return { prompt, requestPin };
 }

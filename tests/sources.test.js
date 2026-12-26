@@ -742,3 +742,108 @@ test('a poster stored in the offline cache keeps no `backdrop`: neither the inde
   assert.equal(drawn.poster.source, 'cache');
   assert.equal('backdrop' in drawn.poster, false, 'and none on the poster drawn from the cache');
 });
+
+// ---- a server with a name is called by it wherever a failure is told (D242 5) ----
+
+const refuse = async () => Promise.reject(new TypeError('failed'));
+const timeOut = async () => Promise.reject(Object.assign(new Error('late'), { name: 'TimeoutError' }));
+const answer = (status, body) => async () => new Response(body, { status });
+/** The source js/main.js builds for these settings. */
+const built = (settings, fetchImpl) => (needsSources(settings) ? createSources : createSource)(settings, { clientId: 'cid', version: '1', fetchImpl });
+const decideError = async (settings, client) => {
+  const engine = createEngine({ client, getSettings: () => settings, storage: memoryStorage() });
+  return engine.decide({ force: true }).then(() => assert.fail('decide() answered'), (err) => err);
+};
+const alone = (type, name, extra = {}) => ({ ...defaults(), serverType: type, serverUrl: 'http://127.0.0.1:1', plexToken: 't', serverName: name, libraryKey: '1', libraryKeys: ['1'], showNowPlaying: false, ...extra });
+const pair = (names, extra = {}) => ({
+  ...defaults(),
+  serverUrl: 'http://127.0.0.1:1',
+  plexToken: 't',
+  serverId: 'p1',
+  serverName: names[0],
+  servers: [{ id: 'jf-1', type: 'jellyfin', url: 'http://127.0.0.1:2', token: 'x', userId: '', name: names[1] }],
+  libraryKey: '1',
+  libraryKeys: ['1', '@jf-1/b1'],
+  showNowPlaying: false,
+  ...extra,
+});
+
+test('a server name with a dollar sign is shown as written', async () => {
+  for (const showNowPlaying of [false, true]) {
+    const settings = pair(['A$&B', "A$'B"], { showNowPlaying });
+    const err = await decideError(settings, built(settings, refuse));
+    assert.equal(err.message, "Could not reach A$&B (network or CORS error). Could not reach A$'B (network or CORS error).", `now playing ${showNowPlaying}`);
+  }
+  const one = alone('plex', 'A$&B');
+  assert.equal((await decideError(one, built(one, refuse))).message, 'Could not reach A$&B (network or CORS error).');
+});
+
+test('every kind of failure names the server, not its type', async () => {
+  const kinds = [['timeout', timeOut], ['http', answer(500, 'x')], ['parse', answer(200, '{oops')], ['auth', answer(401, '')], ['network', refuse]];
+  const routes = [
+    ['a library', {}],
+    ['now playing', { showNowPlaying: true }],
+    ['a collection', { source: { kind: 'collection', key: '7', title: 'Box' } }],
+    ['a pinned title', { staticRatingKey: '9' }],
+  ];
+  for (const [type, label] of [['plex', 'Plex'], ['jellyfin', 'Jellyfin']]) {
+    for (const [route, extra] of routes) {
+      for (const [kind, fetchImpl] of kinds) {
+        const where = `${type}, ${route}, ${kind}`;
+        const bare = alone(type, '', extra);
+        const unnamed = await decideError(bare, built(bare, fetchImpl));
+        assert.ok(unnamed.message.includes(label), `${where}: the adapter's own words name the type: ${unnamed.message}`);
+        const settings = alone(type, 'Den', extra);
+        const err = await decideError(settings, built(settings, fetchImpl));
+        assert.equal(err.message, unnamed.message.replace(label, 'Den'), where);
+        assert.deepEqual([err.kind, err.status], [unnamed.kind, unnamed.status], `${where}: the same kind of error`);
+      }
+    }
+  }
+  // Several servers, one failing: its pinned title, its collection and its now playing are told with its name too.
+  const oneDown = async (url, init) => (String(url).startsWith('http://127.0.0.1:2') ? refuse() : answer(200, '{}')(url, init));
+  for (const extra of [{ staticRatingKey: '@jf-1/9' }, { source: { kind: 'collection', key: '@jf-1/7', title: 'Box' } }]) {
+    const settings = pair(['Attic', 'Den'], extra);
+    assert.equal((await decideError(settings, built(settings, oneDown))).message, 'Could not reach Den (network or CORS error).');
+  }
+  const onlyJellyfin = built({ ...pair(['Attic', 'Den']), serverUrl: '', plexToken: '', serverId: '', serverCarried: false }, refuse);
+  await assert.rejects(() => onlyJellyfin.sessions(), { message: 'Could not reach Den (network or CORS error).' });
+  // A name that holds the type's own word is put in once.
+  const own = alone('plex', 'Plex Den');
+  assert.equal((await decideError(own, built(own, refuse))).message, 'Could not reach Plex Den (network or CORS error).');
+  // Two loads at once share one failed genre request, so one error object is told twice: the name still goes in once.
+  const shared = built(pair(['Attic', 'Jellyfin Den']), refuse);
+  const request = { libraryKey: '@jf-1/b1', genreTitles: ['Animation'], size: 5 };
+  for (const r of await Promise.allSettled([shared.pool(request), shared.pool(request)])) {
+    assert.deepEqual([r.reason.message, r.reason.serverMessage], Array(2).fill('Could not reach Jellyfin Den (network or CORS error).'));
+  }
+  // TMDB stays "TMDB", also when an old server name is still stored.
+  const tmdb = { ...defaults(), serverType: 'tmdb', tmdbKey: 'k'.repeat(32), serverName: 'Den', libraryKey: 'movie/popular', libraryKeys: ['movie/popular'] };
+  assert.equal((await decideError(tmdb, built(tmdb, refuse))).message, 'Could not reach TMDB (network or CORS error).');
+});
+
+test('a failure that names no server type keeps its words, with the name in front only when several fail', async () => {
+  const xml = answer(200, '<x/>');
+  const words = 'Unexpected XML response.';
+  for (const name of ['Den', '']) {
+    const settings = alone('plex', name);
+    assert.equal((await decideError(settings, built(settings, xml))).message, words, `one server ${name || 'unnamed'}`);
+  }
+  for (const showNowPlaying of [false, true]) {
+    const settings = pair(['Den', 'Attic'], { servers: [{ id: 'p2', type: 'plex', url: 'http://127.0.0.1:2', token: 'x', userId: '', name: 'Attic' }], libraryKeys: ['1', '@p2/1'], showNowPlaying });
+    assert.equal((await decideError(settings, built(settings, xml))).message, `Den: ${words} Attic: ${words}`, `now playing ${showNowPlaying}`);
+  }
+});
+
+test('failing servers are told in the stored order, and the same sentence once', async () => {
+  const xml = answer(200, '<x/>');
+  const plexAt = (id, port, name) => ({ id, type: 'plex', url: `http://127.0.0.1:${port}`, token: 'x', userId: '', name });
+  for (const showNowPlaying of [false, true]) {
+    const shared = pair(['Den', 'Den'], { servers: [plexAt('p2', 2, 'Den')], libraryKeys: ['1', '@p2/1'], showNowPlaying });
+    assert.equal((await decideError(shared, built(shared, xml))).message, 'Den: Unexpected XML response.', `now playing ${showNowPlaying}: several failed, so the name is in front`);
+    assert.equal((await decideError(shared, built(shared, refuse))).message, 'Could not reach Den (network or CORS error).', `now playing ${showNowPlaying}`);
+    // Attic's library is chosen first; Den is first in the list.
+    const three = pair(['Den', 'Den'], { servers: [plexAt('p2', 2, 'Den'), plexAt('p3', 3, 'Attic')], libraryKeys: ['@p3/1', '@p2/1', '1'], libraryKey: '@p3/1', showNowPlaying });
+    assert.equal((await decideError(three, built(three, refuse))).message, 'Could not reach Den (network or CORS error). Could not reach Attic (network or CORS error).', `now playing ${showNowPlaying}`);
+  }
+});

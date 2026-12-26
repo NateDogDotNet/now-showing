@@ -526,3 +526,22 @@ test('shouldResetPin is true only for resetPin: true', () => {
     assert.equal(shouldResetPin(bad), false, JSON.stringify(bad));
   }
 });
+
+test('the PIN prompt says what it is for', async () => {
+  const auth = await createPinAuth('2468');
+  const h = fakePrompt({ auth });
+  const title = () => h.dialog.querySelector('#pin-title').textContent;
+  const first = h.prompt.verify('open Settings');
+  assert.equal(title(), 'Enter PIN to open Settings');
+  const second = h.prompt.verify('use Play now');
+  assert.equal(second, first, 'one prompt is shared');
+  assert.equal(title(), 'Enter PIN to open Settings', 'the first request keeps its words');
+  h.cancel();
+  assert.equal(await first, false);
+  h.prompt.verify('import settings');
+  assert.equal(title(), 'Enter PIN to import settings', 'the next prompt has its own words');
+  h.cancel();
+  h.prompt.verify();
+  assert.equal(title(), 'Enter PIN', 'with no words, none are left over');
+  h.cancel();
+});

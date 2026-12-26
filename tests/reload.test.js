@@ -112,3 +112,27 @@ test('a wanted reload waits while the poster is being positioned and goes once i
   await Promise.resolve();
   assert.equal(reloads.length, 1);
 });
+
+test('a wanted reload waits while the PIN prompt of the position tool is open', async (t) => {
+  const reloads = withGlobals(t, fakeStore());
+  let positioning = true;
+  let prompt = true;
+  globalThis.document.body = { classList: { contains: (c) => c === 'positioning' && positioning } };
+  globalThis.document.querySelector = (sel) => (prompt && sel === 'dialog[open]' ? {} : null);
+  const { reload } = setup({ dailyReload: false });
+  reload.requestUpdateReload();
+  const tick = async () => {
+    reload.dailyReloadTick();
+    await Promise.resolve();
+  };
+  for (const [tool, open, what] of [[true, true, 'both'], [true, false, 'the tool alone'], [false, true, 'the prompt alone']]) {
+    positioning = tool;
+    prompt = open;
+    await tick();
+    assert.equal(reloads.length, 0, `waits with ${what}`);
+  }
+  positioning = false;
+  prompt = false;
+  await tick();
+  assert.equal(reloads.length, 1, 'goes once neither is');
+});

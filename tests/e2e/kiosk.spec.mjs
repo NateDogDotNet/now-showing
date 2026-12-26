@@ -988,6 +988,298 @@ kioskCase('a first run still takes its settings from config.json', { settings: (
   check('first-run provisioning is unchanged');
 });
 
+// ---------------------------------------------------------------- the prompt says what it is for, and the position tool asks on the way back (D242 6, 7)
+
+const pinTitle = (page) => page.textContent('#pin-title');
+const click = (page, selector) => page.evaluate((s) => document.querySelector(s).click(), selector); // kiosk mode hides the controls
+const settingsIsOpen = (page) => page.waitForFunction(() => document.getElementById('settings').open && !document.getElementById('pin-dialog').open, null, { timeout: 5000 });
+const toolOn = (page) => page.evaluate(() => document.body.classList.contains('positioning') && !document.getElementById('position-bar').hidden);
+const frames = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+const patchStored = (page, patch) => page.evaluate((p) => localStorage.setItem('plexPoster.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('plexPoster.settings')), ...p })), patch);
+const placement = (page) =>
+  page.evaluate(() => {
+    const r = document.getElementById('poster-box').getBoundingClientRect();
+    const f = document.getElementById('settings-form');
+    return { box: [r.left, r.top, r.width, r.height].map(Math.round), values: ['posterOffsetX', 'posterOffsetY', 'posterScale'].map((n) => f.elements[n].value) };
+  });
+
+async function openSheet(page, { pin = true } = {}) {
+  await click(page, '[data-action="settings"]');
+  if (pin) await enterPin(page, PIN);
+  await settingsIsOpen(page);
+}
+
+/** From the open sheet into the position tool, with the poster made one step bigger. */
+async function startTool(page) {
+  await page.click('#position-btn');
+  await page.waitForFunction(() => document.body.classList.contains('positioning'), null, { timeout: 5000 });
+  await page.keyboard.press('+');
+}
+
+const leaveTool = (page, how) => (how === 'Done' ? page.click('#position-done') : page.keyboard.press('Escape'));
+
+kioskCase('K1 every route to the PIN prompt opens it with its own title', { settings: seed({ ...withPin, unwatchedOnly: true, genres: [{ key: '99', title: 'Zzz Not A Genre' }] }) }, async ({ page, app }) => {
+  await page.goto(app.url);
+  await page.waitForSelector('#empty-actions button');
+  const asks = async (title, start) => {
+    await start();
+    await waitPin(page);
+    assert.equal(await pinTitle(page), title);
+    await page.click('#pin-cancel');
+    await waitPin(page, false);
+  };
+  await asks('Enter PIN to change this setting', () => page.getByRole('button', { name: 'Turn off "unwatched only"' }).click());
+  await asks('Enter PIN to open Diagnostics', () => click(page, '[data-action="diagnostics"]'));
+  await asks('Enter PIN to open Settings', () => page.keyboard.press('s'));
+  await openSheet(page);
+  await asks('Enter PIN to show the token', () => click(page, '#token-toggle'));
+  await asks('Enter PIN to show the TMDB key', () => click(page, '#tmdb-key-toggle'));
+  await page.evaluate(() => (document.getElementById('export-secrets').checked = true));
+  await asks('Enter PIN to export the token', () => click(page, '#export-btn'));
+  await asks('Enter PIN to import settings', () => page.setInputFiles('#import-file', { name: 'f.json', mimeType: 'application/json', buffer: Buffer.from('{}') }));
+  await asks('Enter PIN to reset everything', () => click(page, '#reset-btn'));
+  check('K1 each route opens a prompt with its title');
+});
+
+kioskCase('K2 the longest title fits the prompt at 844x390 with the UI rotated 270', { settings: seed({ ...withPin, rotation: 270 }), viewport: { width: 844, height: 390 } }, async ({ page, app }) => {
+  await open(page, app);
+  await openSheet(page);
+  await click(page, '#players-open');
+  await waitPin(page);
+  assert.equal(await pinTitle(page), 'Enter PIN to show the allowed devices');
+  const fits = async (what) => {
+    const d = await pinDialog(page);
+    assert.ok(inside(d.box, 844, 390), `${what}: inside the viewport: ${JSON.stringify(d.box)}`);
+    const cut = await page.evaluate(() => [document.getElementById('pin-dialog'), ...document.querySelectorAll('#pin-dialog *')].filter((el) => el.clientWidth > 0 && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)).map((el) => el.id || el.tagName));
+    assert.deepEqual(cut, [], `${what}: nothing is cut off`);
+  };
+  await fits('the prompt');
+  for (let i = 0; i < 5; i++) await enterPin(page, WRONG);
+  assert.match((await pinDialog(page)).error, /too many/i);
+  await fits('with the lock message');
+  check('K2 the longest title fits, also with the lock message');
+});
+
+kioskCase('K3 Done and Escape ask for the saved PIN before the sheet comes back with the new values, and Cancel still restores the old ones', { settings: seed(withPin) }, async ({ page, app }) => {
+  await open(page, app);
+  for (const kioskMode of [false, true]) {
+    if (kioskMode) {
+      await patchStored(page, { kioskMode });
+      await page.reload();
+      await posterShown(page);
+    }
+    for (const how of ['Done', 'Escape']) {
+      const where = `kiosk ${kioskMode}, ${how}`;
+      await openSheet(page);
+      const before = await placement(page);
+      await startTool(page);
+      await leaveTool(page, how);
+      await waitPin(page);
+      assert.equal(await pinTitle(page), 'Enter PIN to open Settings', where);
+      assert.equal(await isOpen(page, 'settings'), false, `${where}: no sheet before the PIN`);
+      assert.equal(await toolOn(page), true, `${where}: the tool stays on behind the prompt`);
+      await enterPin(page, PIN);
+      await settingsIsOpen(page);
+      assert.equal(await toolOn(page), false, where);
+      assert.deepEqual((await placement(page)).values, ['0', '0', '101'], `${where}: the new values`);
+      await page.click('#settings-cancel');
+      await page.waitForFunction((w) => Math.round(document.getElementById('poster-box').getBoundingClientRect().width) === w, before.box[2], { timeout: 5000 });
+    }
+  }
+  check('K3 Done and Escape ask for the PIN, kiosk mode off and on; Cancel restores');
+});
+
+kioskCase('K4 a cancelled prompt stays in the tool; a wrong or locked PIN stays on the prompt; keys typed in it move nothing; Done twice is one prompt', { settings: seed(withPin) }, async ({ page, app }) => {
+  await open(page, app);
+  await openSheet(page);
+  await startTool(page);
+  await frames(page);
+  const set = await placement(page);
+  const unchanged = async (what) => {
+    await frames(page);
+    assert.deepEqual(await placement(page), set, what);
+    assert.equal(await toolOn(page), true, `${what}: the tool is still on`);
+    assert.equal(await isOpen(page, 'settings'), false, `${what}: the sheet stays closed`);
+  };
+  const focused = () => page.evaluate(() => document.activeElement?.id ?? '');
+
+  for (const cancel of ['Cancel', 'Escape']) {
+    await page.evaluate(() => document.activeElement.blur()); // focus is off Done, as after a drag
+    await page.keyboard.press('Escape');
+    await waitPin(page);
+    if (cancel === 'Cancel') await page.click('#pin-cancel');
+    else await page.keyboard.press('Escape');
+    await waitPin(page, false);
+    await frames(page);
+    assert.equal(await pinOpen(page), false, `${cancel}: not asked again`);
+    assert.equal(await focused(), 'position-done', `${cancel}: focus is on Done`);
+    await unchanged(`cancelled with ${cancel}`);
+  }
+
+  await page.click('#position-done');
+  await waitPin(page);
+  for (const key of ['1', '2', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', '+', '-', 'Enter']) {
+    await page.keyboard.press(key);
+    await unchanged(`${key} typed in the prompt`);
+    assert.equal(await pinOpen(page), true, `${key}: the prompt stays`);
+  }
+  await page.click('#pin-cancel');
+  await waitPin(page, false);
+
+  await enterWrong(page, unchanged);
+
+  await patchStored(page, {});
+  await page.evaluate(() => localStorage.removeItem('plexPoster.pinLock'));
+  await dragHeld(page);
+  await heldKeys(page);
+  await page.evaluate(() => {
+    const done = document.getElementById('position-done');
+    done.click();
+    done.click();
+  });
+  await enterPin(page, PIN);
+  await settingsIsOpen(page);
+  await frames(page);
+  assert.equal(await pinOpen(page), false, 'one prompt');
+  check('K4 cancel, wrong and locked PIN, keys in the prompt, held drag and held keys, Done twice');
+});
+
+/** A drag still held when Done or Escape asks for the PIN ends there; after a cancel a new drag moves the poster. */
+async function dragHeld(page) {
+  for (const how of ['Escape', 'Done']) {
+    const start = await placement(page);
+    await page.mouse.move(640, 300);
+    await page.mouse.down();
+    await page.mouse.move(700, 330);
+    const dragged = await placement(page);
+    assert.notDeepEqual(dragged.values, start.values, `${how}: the drag moves the poster before the prompt`);
+    await page.keyboard.press(how === 'Done' ? 'Enter' : 'Escape'); // focus is on Done: the press on the poster does not take it
+    await waitPin(page);
+    await page.mouse.move(850, 420);
+    await frames(page);
+    assert.deepEqual(await placement(page), dragged, `${how}: nothing moves behind the prompt`);
+    await page.keyboard.press('Escape');
+    await waitPin(page, false);
+    await page.mouse.move(800, 380);
+    await frames(page);
+    assert.deepEqual(await placement(page), dragged, `${how}: the old drag stays ended after the cancel`);
+    await page.mouse.up();
+    await page.mouse.move(640, 300);
+    await page.mouse.down();
+    await page.mouse.move(580, 270);
+    await page.mouse.up();
+    assert.notDeepEqual((await placement(page)).values, dragged.values, `${how}: a new drag moves the poster`);
+  }
+}
+
+/** A held key (the second `down` of a key is a repeat) asks once, and after a cancel does not ask again. */
+async function heldKeys(page) {
+  const repeat = async (key) => {
+    for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+    await frames(page);
+  };
+  await page.keyboard.down('Escape');
+  await waitPin(page);
+  await repeat('Escape');
+  assert.equal(await pinOpen(page), true, 'a held Escape leaves its one prompt open');
+  await page.click('#pin-cancel');
+  await waitPin(page, false);
+  await repeat('Escape');
+  assert.equal(await pinOpen(page), false, 'a still-held Escape does not ask again');
+  await page.keyboard.up('Escape');
+
+  await page.keyboard.press('Escape');
+  await waitPin(page);
+  await page.focus('#pin-cancel');
+  await page.keyboard.down('Enter');
+  await waitPin(page, false);
+  await repeat('Enter');
+  assert.equal(await pinOpen(page), false, 'a held Enter on Cancel does not ask again');
+  assert.equal(await toolOn(page), true);
+  await page.keyboard.up('Enter');
+}
+
+/** A wrong PIN says so and stays, then the lock does the same; the tool is on behind both. */
+async function enterWrong(page, unchanged) {
+  await page.click('#position-done');
+  await enterPin(page, WRONG);
+  assert.match((await pinDialog(page)).error, /wrong pin/i);
+  assert.equal(await pinOpen(page), true);
+  await unchanged('a wrong PIN');
+  for (let i = 1; i < 5; i++) await enterPin(page, WRONG);
+  await enterPin(page, PIN);
+  assert.match((await pinDialog(page)).error, /too many/i);
+  assert.equal(await pinOpen(page), true, 'locked: even the right PIN is refused');
+  await unchanged('a locked PIN');
+  await page.click('#pin-cancel');
+  await waitPin(page, false);
+}
+
+kioskCase('K5 Open settings while the tool is on asks once; the saved PIN decides, not an unsaved one in the sheet', { settings: seed(withPin) }, async ({ page, app }) => {
+  await open(page, app);
+  await openSheet(page);
+  await startTool(page);
+  await frames(page);
+  const set = await placement(page);
+  await click(page, '[data-action="settings"]');
+  await waitPin(page);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Escape');
+  await waitPin(page, false);
+  await frames(page);
+  assert.equal(await pinOpen(page), false, 'Escape there asks nothing again');
+  assert.equal(await toolOn(page), true);
+  assert.deepEqual(await placement(page), set, 'and the arrow moved nothing');
+  await openSheet(page);
+  await frames(page);
+  assert.equal(await toolOn(page), false);
+  assert.equal(await pinOpen(page), false, 'one prompt, then the sheet');
+
+  // A PIN removed in the sheet and not saved: the saved one still asks.
+  await page.click('#pin-clear-btn');
+  await startTool(page);
+  await page.click('#position-done');
+  await enterPin(page, PIN);
+  await settingsIsOpen(page);
+
+  // A PIN set in the sheet and not saved, on a display with none: nothing is asked.
+  await patchStored(page, { settingsPinHash: '', settingsPinSalt: '' });
+  await page.reload();
+  await posterShown(page);
+  await openSheet(page, { pin: false });
+  await page.click('#pin-set-btn');
+  await enterPin(page, PIN);
+  await enterPin(page, PIN);
+  await waitPin(page, false);
+  await startTool(page);
+  await page.click('#position-done');
+  await settingsIsOpen(page);
+  await frames(page);
+  assert.equal(await pinOpen(page), false);
+  check('K5 one prompt for Open settings; the saved PIN decides');
+});
+
+kioskCase('K6 with no PIN, Done and Escape bring the sheet back at once', { settings: seed() }, async ({ page, app }) => {
+  await open(page, app);
+  for (const kioskMode of [false, true]) {
+    if (kioskMode) {
+      await patchStored(page, { kioskMode });
+      await page.reload();
+      await posterShown(page);
+    }
+    for (const how of ['Done', 'Escape']) {
+      await openSheet(page, { pin: false });
+      await startTool(page);
+      await leaveTool(page, how);
+      await settingsIsOpen(page);
+      assert.equal(await toolOn(page), false);
+      assert.equal(await pinOpen(page), false, `kiosk ${kioskMode}, ${how}: no prompt`);
+      await page.click('#settings-cancel');
+    }
+  }
+  check('K6 no PIN: the sheet comes back at once');
+});
+
 // ---------------------------------------------------------------- sleep keeps swallowing the waking press
 
 kioskCase('a press that wakes the display is swallowed, PIN or not; the next one reaches the gate', { settings: seed({ sleepEnabled: true, ...withPin }), clock: { time: '2026-01-05T03:00:00' } }, async ({ page, app }) => {

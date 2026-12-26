@@ -164,7 +164,7 @@ const SCHEMA = {
   serverType: ['plex', (v, d) => (typeof v === 'string' && v.trim() !== '' ? v.trim().slice(0, 40) : d)],
   // The access token of whichever server type is set (the key keeps its 2.3.1 name). Jellyfin's and Emby's is the AccessToken a sign-in returns; a password is never stored (D141 8, D145 2).
   plexToken: ['', str],
-  serverUrl: ['', (v, d) => str(v, d).replace(/\/+$/, '')],
+  serverUrl: ['', addressOf],
   // The id of the user an Emby sign-in returned (D145 2: not a secret). Emby lists a user's libraries only at /Users/{UserId}/Views, so the
   // Emby adapter needs it; Plex and Jellyfin leave it empty. It belongs to the token and the address it came with and is set aside with them.
   serverUserId: ['', str],

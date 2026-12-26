@@ -176,7 +176,7 @@ playCase('P6b no PIN set: no prompt opens the list, and one line says a settings
   check('P6b no PIN, no prompt, and the line');
 });
 
-playCase('P6d the list stays open, with its changes, while the sheet steps aside for position mode, and asks for no second PIN', { settings: seed(withPin) }, async ({ page, app, mock }) => {
+playCase('P6d the list stays open, with its changes, while the sheet steps aside for position mode; one PIN brings it back and nothing is read again', { settings: seed(withPin) }, async ({ page, app, mock }) => {
   await load(page, app);
   await openSettingsWithPin(page);
   await page.click('#players-open');
@@ -188,14 +188,27 @@ playCase('P6d the list stays open, with its changes, while the sheet steps aside
   await page.click('#position-btn');
   await page.waitForFunction(() => !document.getElementById('settings').open, null, { timeout: 5000 });
   await page.click('#position-done');
-  await page.waitForFunction(() => document.getElementById('settings').open, null, { timeout: 5000 });
+  await pinIs(page, true);
+  await typePin(page, PIN);
+  await page.waitForFunction(() => document.getElementById('settings').open && !document.getElementById('pin-dialog').open, null, { timeout: 5000 });
   assert.equal(await listShown(page), true, 'the same sheet comes back with the list open');
   assert.deepEqual((await rows(page)).map((r) => [r.id, r.box]), [[KIDS.id, true], [LIVING.id, false], [TABLET.id, false]], 'with the change');
-  assert.equal(await pinOpen(page), false);
+  assert.equal(await pinOpen(page), false, 'one PIN');
   assert.equal((await mock.plexTvLog()).length, 1, 'and no second read');
   await save(page);
   assert.deepEqual(await storedList(page), [KIDS]);
-  check('P6d position mode keeps the list open');
+  check('P6d one PIN brings the sheet back with the list open');
+});
+
+const pinTitle = (page) => page.textContent('#pin-title');
+
+playCase('W1 the prompt for the Allowed devices list says what it is for', { settings: seed(withPin) }, async ({ page, app }) => {
+  await load(page, app);
+  await openSettingsWithPin(page);
+  await page.click('#players-open');
+  await pinIs(page, true);
+  assert.equal(await pinTitle(page), 'Enter PIN to show the allowed devices');
+  check('W1 Allowed devices: the title says so');
 });
 
 // ---- a new display allows nothing; nothing is read until the list is opened ----
@@ -1167,6 +1180,14 @@ const focusedInView = (page) =>
   });
 
 // ---- the button ----
+
+playCase('W2 the prompt for Play now says what it is for', { settings: playSeed(withPin) }, async ({ page, app }) => {
+  await load(page, app);
+  await pressPlay(page);
+  await pinIs(page, true);
+  assert.equal(await pinTitle(page), 'Enter PIN to use Play now');
+  check('W2 Play now: the title says so');
+});
 
 playCase('N1 the button is there for a Plex movie while a device is allowed, named for the title, and has no shortcut', { settings: playSeed() }, async ({ page, app, mock }) => {
   await load(page, app);

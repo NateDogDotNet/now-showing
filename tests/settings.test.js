@@ -979,15 +979,15 @@ const TOKEN_ROWS = [
     settle: { keeps: false, asked: ['jellyfin http://elsewhere:8096'] }, sheet: { go: false, asked: ['jellyfin http://elsewhere:8096'] },
   },
   // addressOf is idempotent ("x /" gives "x"). An extra server's address is stored cleaned (cleanServer), so a promoted server stored as "x /" is "x" and
-  // equals its retyping: Save finds no change on the address and reads nothing (D178 2). The first server's own `serverUrl` is stored with only its trailing
-  // slashes taken off (js/settings.js:67), so "x / /" is kept as "x / " there; it equals its retyping only as addressOf cleans it, and Save reads nothing then too.
+  // equals its retyping: Save finds no change on the address and reads nothing (D178 2). The first server's own `serverUrl` is stored cleaned the same way
+  // (D242 8), so "x / /" is "x" there too.
   {
     name: 'a promoted server stored as "http://jf:8096 /", retyped to "http://jf:8096": its address is stored cleaned, so Save reads nothing, keeps its id and the sheet sees the same address',
     prev: () => sanitize({ ...promoteBase(), servers: [JF({ url: 'http://jf:8096 /' })] }), promote: true, change: { serverUrl: 'http://jf:8096' }, answers: { 'http://jf:8096': 'jf-id-1' },
     settle: { keeps: true, asked: [], after: { serverId: 'jf-id-1', promoted: true, sameRecorded: false, gone: ['plex-id'] } }, sheet: { go: true, asked: [] },
   },
   {
-    name: 'a first address stored as "http://plex:32400 / /" (kept as "http://plex:32400 / "), corrected to "http://plex:32400" (recorded id): it is the same address as addressOf cleans it, so Save reads nothing and the recorded id stays',
+    name: 'a first address stored as "http://plex:32400 / /" (kept as "http://plex:32400"), corrected to "http://plex:32400" (recorded id): it is the same address, so Save reads nothing and the recorded id stays',
     prev: () => settled({ ...v240(), serverId: 'plex-id', serverUrl: 'http://plex:32400 / /' }), change: { serverUrl: 'http://plex:32400' }, answers: { 'http://plex:32400': 'plex-id' },
     settle: { keeps: true, asked: [], after: { serverId: 'plex-id', promoted: false, sameRecorded: false, gone: [] } }, sheet: { go: true, asked: [] },
   },
@@ -1635,4 +1635,16 @@ test('gapFill crop (Smart crop) round-trips: saved, loaded, exported and importe
   const exported = toExport({ ...defaults(), gapFill: 'crop' });
   assert.equal(exported.settings.gapFill, 'crop');
   assert.equal(fromImport(JSON.stringify(exported)).gapFill, 'crop');
+});
+
+test('the first server address is cleaned on load as the others are', () => {
+  const clean = 'http://jf:8096';
+  for (const raw of ['http://jf:8096 /', 'http://jf:8096 / /', 'http://jf:8096/ ', ' http://jf:8096', 'http://jf:8096']) {
+    const loaded = sanitize({ serverUrl: raw }).serverUrl;
+    assert.equal(loaded, clean, `${JSON.stringify(raw)} loads cleaned`);
+    assert.equal(loaded, addressOf(raw), 'as addressOf gives');
+    assert.equal(loaded, cleanServer({ id: 'jf-1', type: 'jellyfin', url: raw }).url, 'as an extra server is stored');
+    assert.equal(sanitize({ serverUrl: loaded }).serverUrl, loaded, 'loading it again changes nothing');
+  }
+  for (const raw of ['', undefined, null, 8096, {}, ['http://jf:8096']]) assert.equal(sanitize({ serverUrl: raw }).serverUrl, '', `${JSON.stringify(raw)} gives no address`);
 });

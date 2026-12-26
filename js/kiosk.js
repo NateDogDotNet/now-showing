@@ -214,11 +214,11 @@ const lockMessage = (ms) => {
 
 /**
  * Drives the #pin-dialog markup (a title, a dot display, an error line, a [data-key] keypad and a cancel button).
- *   verify()  asks for the current PIN; resolves true only when it is right (false on cancel or Escape)
+ *   verify(what)  asks for the current PIN, titled "Enter PIN to <what>"; resolves true only when it is right (false on cancel or Escape)
  *   choose()  asks for a new PIN twice; resolves { hash, salt }, or null on cancel
  *   resetLock()  forgets the lockout (the PIN reset): the lock lives in storage only, so that is all there is to clear
  *   cancelVerify()  ends an open verify() with false, counting nothing (the PIN it asks for was just reset)
- * One question at a time: a second verify() while one is open shares it; anything else while busy answers no.
+ * One question at a time: a second verify() while one is open shares it, its words with it; anything else while busy answers no.
  */
 export function createPinPrompt({ dialog, getAuth, storage, now = () => Date.now(), crypto = globalThis.crypto }) {
   const $ = (sel) => dialog.querySelector(sel);
@@ -332,8 +332,9 @@ export function createPinPrompt({ dialog, getAuth, storage, now = () => Date.now
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const onButton = e.target.closest?.('button');
     if (e.repeat) {
-      // A held key sends one press, not a stream of them (and a held Enter on a button must not click it again).
-      if (/^\d$/.test(e.key) || e.key === 'Backspace' || e.key === 'Enter') e.preventDefault();
+      // A held key sends one press, not a stream of them (a held Enter on a button must not click it again, and a held
+      // Escape must not close the prompt it opened).
+      if (/^\d$/.test(e.key) || e.key === 'Backspace' || e.key === 'Enter' || e.key === 'Escape') e.preventDefault();
       return;
     }
     if (/^\d$/.test(e.key)) press(e.key);
@@ -350,11 +351,11 @@ export function createPinPrompt({ dialog, getAuth, storage, now = () => Date.now
     cancelVerify() {
       if (session?.mode === 'verify') cancel();
     },
-    verify() {
+    verify(what) {
       if (session && !dialog.open) cancel(); // closed by Escape, its 'close' event still on the way
       if (session?.mode === 'verify') return session.shared;
       if (session) return Promise.resolve(false);
-      const p = ask('verify', 'Enter PIN');
+      const p = ask('verify', what ? `Enter PIN to ${what}` : 'Enter PIN');
       session.shared = p;
       return p;
     },
