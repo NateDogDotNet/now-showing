@@ -2443,7 +2443,7 @@ Which titles are today's (`occasionOf`; the date is the display's local date):
 | D3 | not round | text "On This Day in 1999" |
 | D4 | `onThisDay` is `round` | only round ones are today's |
 | D5 | released on 29 February | on 29 February in a leap year, on 28 February in any other |
-| D6 | no `releaseDate`, or a year only | never |
+| D6 | no `releaseDate`, a year only, or a year before 1880 (a server's placeholder such as `0001-01-01`, D259 3) | never |
 | D7 | the release date is today itself, or later | never (0 years) |
 | D8 | the clock is not set, or `onThisDay` is `off` | never |
 
@@ -2452,7 +2452,7 @@ How they come into the rotation:
 | # | Case | Right result |
 |---|---|---|
 | G1 | a random poster is due, and no title of today has had a turn for 60 minutes. A turn is a random draw of such a title, shown or not (G9) | one of today's titles that is not on screen is drawn: the one whose turn was longest ago (never is longest), among equals a round one first, then by chance |
-| G2 | otherwise | the ordinary draw with its weighting, over the whole pool, today's titles too |
+| G2 | otherwise | the ordinary draw with its weighting, over the whole pool, today's titles too. One of today's titles that the ordinary draw picks has had its turn only when it was shown (`engine.shown`); an ordinary draw that fails notes no turn and starts no hour (D259 1) |
 | G3 | the no-repeat window or the last-10 rule would hold it back | G1 ignores both; the title is still recorded as shown |
 | G4 | a title of today is on screen already, through a pin that has just been taken off or an ordinary draw | it is not drawn again as today's title: the next one whose turn was longest ago is taken; when there is no other, the ordinary draw |
 | G5 | the title is above the limit, or outside the genres, houses or ratings chosen | not a candidate: G1 draws from the same filtered pool as G2 |
