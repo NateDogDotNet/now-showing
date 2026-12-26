@@ -2,6 +2,7 @@
 // main.js calls `decide()` on a timer and renders whatever it returns.
 
 import { anyLimitSet, sanitizeSlots } from './limit-schedule.js';
+import { occasionOf } from './on-this-day.js';
 import { anyWindow, resolveSettings } from './profiles.js';
 import { allows } from './ratings.js';
 import { describeSelection, genreRequestValue, houseRequestValue, housesNarrowAList, libraryShares, memberId, narrows, posterAllowed, selectionKey, selectionOf } from './selection.js';
@@ -10,6 +11,7 @@ import { chooseTitle, cleanDays, cleanWeighting, createShownStore } from './weig
 const POOL_TTL_MS = 30 * 60 * 1000;
 const PARTIAL_POOL_TTL_MS = 60 * 1000; // a pool built without a library that failed is kept for a minute, then the full selection is asked for again (D111 item 3)
 const HISTORY = 10;
+const TURN_MS = 60 * 60 * 1000; // at most one turn an hour for the titles of today (R-DAY-1)
 const RECHECK_BATCH = 100; // cached titles asked about per re-rating request (D37)
 const RECHECK_REQUESTS = 3; // the poster cache holds at most 300 titles, so one pool load makes at most 3 requests
 /** TMDB has no batch request: each cached title costs a lookup of its own, so a pass re-checks at most this many, the ones checked longest ago first (D211 3). */
@@ -50,6 +52,8 @@ export function createEngine({ client, getSettings, now = () => Date.now(), rand
   let partialNow = false; // set by fetchSelection while it builds the pool
   const recent = [];
   const shownStore = createShownStore({ storage });
+  const turns = new Map(); // ratingKey -> { at, releaseDate }: a title of today's last turn (G1, G2)
+  let ordinaryDraw = null; // the poster the last ordinary draw handed out, or null when that draw was made for today
 
   // The settings as decide() reads them: the resolver's (R-FILT-2, R-PROF-1). `maxContentRating` is the limit in force at this moment
   // and, while a slot names a profile, that profile's selection, weighting, window, now-playing rule and frame are laid over the
@@ -234,6 +238,30 @@ export function createEngine({ client, getSettings, now = () => Date.now(), rand
     return list[Math.floor(random() * list.length)] || null;
   }
 
+  /**
+   * The title of today whose turn it is (G1), or null when the ordinary draw is due: a title of today had a turn in the last hour, or none
+   * is off the screen (G4). `items` is the filtered pool (G5); the no-repeat window and the last 10 are not asked (G3). The one whose turn
+   * was longest ago, never being longest; among equals a round one first, then by chance.
+   */
+  function drawToday(items, mode, date) {
+    if ([...turns.values()].some((turn) => now() - turn.at < TURN_MS && occasionOf(turn, date, mode))) return null;
+    const todays = items
+      .filter((p) => p.ratingKey !== current?.ratingKey)
+      .map((p) => ({ p, occasion: occasionOf(p, date, mode), at: turns.get(p.ratingKey)?.at ?? -Infinity }))
+      .filter((t) => t.occasion);
+    if (!todays.length) return null;
+    const longest = Math.min(...todays.map((t) => t.at));
+    const equals = todays.filter((t) => t.at === longest);
+    const rounds = equals.filter((t) => t.occasion.round);
+    const from = rounds.length ? rounds : equals;
+    return from[Math.floor(random() * from.length)].p;
+  }
+
+  /** Notes a turn when the title has an occasion on `date`. */
+  function noteTurn(title, date, mode) {
+    if (occasionOf(title, date, mode)) turns.set(title.ratingKey, { at: now(), releaseDate: title.releaseDate });
+  }
+
   return {
     get current() {
       return current;
@@ -251,6 +279,9 @@ export function createEngine({ client, getSettings, now = () => Date.now(), rand
     /** Records what is actually displayed (including cached fallbacks). */
     shown(poster) {
       current = { ...poster, shownAt: now() };
+      // A title of today that the ordinary draw picked has had its turn only now that it is shown (D259 1). Only that very object counts: a draw
+      // made for today keeps the time it was handed out, and a pin, something playing or a cached poster is no turn (G6).
+      if (poster === ordinaryDraw) noteTurn(poster, new Date(now()), inForce().onThisDay);
       if (poster.source === 'random' || poster.source === 'cache') {
         lastRotateAt = now();
         recent.unshift(poster.ratingKey);
@@ -324,7 +355,13 @@ export function createEngine({ client, getSettings, now = () => Date.now(), rand
       const due = now() - lastRotateAt >= s.rotateSeconds * 1000;
       if (!force && !playbackEnded && !due && current) return null;
 
-      const next = pickRandom((await loadPool(s, sel)).filter((p) => pickable(s, sel, p)), s);
+      const items = (await loadPool(s, sel)).filter((p) => pickable(s, sel, p));
+      const date = new Date(now());
+      const today = drawToday(items, s.onThisDay, date);
+      const next = today ?? pickRandom(items, s);
+      // A draw made for today is a turn as the title is handed out: one that fails or is refused was its turn all the same (G9).
+      if (today) noteTurn(today, date, s.onThisDay);
+      ordinaryDraw = today ? null : next;
       if (!next) {
         // Each piece of advice is given only when it could help: "unwatched only" must be on, a limit must be set (K54).
         // While the selection narrows, the advice also says how to widen it, in the same one sentence (D109 item 3, D110 item 4): "add a
