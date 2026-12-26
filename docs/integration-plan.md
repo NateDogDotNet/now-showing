@@ -2367,7 +2367,7 @@ By adapter: Plex, Jellyfin and Emby can fill all three. TMDB has the tagline and
 ### 92. `poster-transitions` — How one poster gives way to the next
 - **Goal:** a choice of transition, with length, easing and direction, that never moves the frame.
 - **Requirements:** R-TRANS-1 (new), R-FILL-3, R-PROT-2 · **Rulings:** D62, D242, D246 3, D241 · **Mode:** afk · **Tags:** ui, risk:high (it adds a wait between the check of the limit and the draw) · **Blocked by:** `marquee-core`
-- **Output:** `js/transitions.js`, `js/display.js`, `css/transitions.css`, `css/app.css`, `tests/transitions.test.js` (new), `tests/e2e/transitions.spec.mjs` (new), `tests/e2e/transitions-watch.spec.mjs` (new)
+- **Output:** `js/transitions.js`, `js/display.js`, `css/transitions.css`, `css/app.css`, `tests/transitions.test.js` (new), `tests/e2e/transitions.spec.mjs` (new), `tests/e2e/transitions-watch.spec.mjs` (new), `tests/e2e/pixel-shift.spec.mjs` (D253 4: `rotateSeconds: 3600` in its settings only)
 
 `L` is the length, `crossfadeMs`. "Out" is the poster that leaves, "in" the one that comes. The easing applies to the whole length of the change. Movement is in the stage's own directions, so it follows the viewer's rotation:
 
