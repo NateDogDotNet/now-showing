@@ -23,29 +23,36 @@ function decodeWithin(img, ms) {
 
 /**
  * Calls `done` once, when no fade runs on `node` any more: at a transitionend, or at a look (a missed event, a cancelled transition,
- * none ever started). The first look comes `first` ms from now, then one every `every` ms while a fade runs; a paused fade runs.
- * There is no upper limit on a running fade. Returns the function that stops the watch.
+ * none ever started). The one timed look comes `first` ms from now. A fade it finds running is waited for by that fade's own
+ * `finished` promise, which settles at its end or its cancel, and then looked at again; a paused fade runs. There is no upper limit on
+ * a running fade, and no repeated timer: a page whose clock is driven outruns a CSS fade, and paid for every timed look (D245).
+ * A finished animation that keeps its end state (`fill: 'forwards'`) is no fade: its `finished` has settled, so to wait for it
+ * would look again without end (D246).
+ * Returns the function that stops the watch.
  */
-function afterFade(node, { first, every }, done) {
-  let timer;
+function afterFade(node, first, done) {
+  let stopped = false;
   const stop = () => {
+    stopped = true;
     clearTimeout(timer);
     node.removeEventListener('transitionend', onEnd);
   };
-  const running = () => node.getAnimations().length > 0;
+  const fading = () => node.getAnimations().filter((fade) => fade.playState !== 'finished');
   const finish = () => {
     stop();
     done();
   };
   const look = () => {
-    if (running()) timer = setTimeout(look, every);
+    if (stopped) return; // a fade waited for settles also after the watch has ended
+    const fades = fading();
+    if (fades.length) Promise.allSettled(fades.map((fade) => fade.finished)).then(look);
     else finish();
   };
   const onEnd = () => {
-    if (!running()) finish(); // an end that is not this fade's (a child's, an earlier one's) finds the fade still running
+    if (!fading().length) finish(); // an end that is not this fade's (a child's, an earlier one's) finds the fade still running
   };
   node.addEventListener('transitionend', onEnd);
-  timer = setTimeout(look, first);
+  const timer = setTimeout(look, first);
   return stop;
 }
 
@@ -73,10 +80,9 @@ export function createDisplay(root = document) {
   let frame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
   let front = 0;
   const objectUrls = new WeakMap();
-  // Which draw owns each layer. A cleanup may only touch a layer its own draw still owns:
-  // removing src before a load finishes leaves decode() pending forever, which stalled rotation.
-  const owners = new WeakMap();
-  let drawSeq = 0;
+  // The watch that takes each outgoing layer's image away. A draw that takes the layer back ends it: removing src before a load
+  // finishes leaves decode() pending forever, which stalled rotation, and a watch left on a layer that fades again never ends (D245).
+  const imageWatches = new WeakMap(); // layer -> stop
   let shiftStep = 0;
   let shiftTimer = null;
   let shiftEveryMs = 0;
@@ -268,7 +274,7 @@ export function createDisplay(root = document) {
     // goes too when the style is off. A later layout leaves the watch as it is (its time counts from the change); a band cancels it.
     if (!open && (want !== 'none' ? el.box.classList.contains('gap-open') : !el.gap.hidden)) {
       const fade = settings?.crossfadeMs ?? 0;
-      gapHandBack ||= afterFade(el.gap.firstElementChild, { first: fade + 500, every: 500 }, () => {
+      gapHandBack ||= afterFade(el.gap.firstElementChild, fade + 500, () => {
         gapHandBack = null;
         if (gapStyle === 'none') el.gap.hidden = true;
         el.box.classList.remove('gap-open');
@@ -515,7 +521,7 @@ export function createDisplay(root = document) {
       const next = el.layers[1 - front];
       const prev = el.layers[front];
       const url = image instanceof Blob ? URL.createObjectURL(image) : image;
-      owners.set(next, ++drawSeq); // from here no earlier draw's cleanup may clear this layer
+      imageWatches.get(next)?.(); // from here no earlier draw's cleanup may clear this layer
       const stale = objectUrls.get(next); // its earlier draw's cleanup will now skip it, so release here
       if (stale) {
         URL.revokeObjectURL(stale);
@@ -554,15 +560,12 @@ export function createDisplay(root = document) {
 
       const old = objectUrls.get(prev);
       if (old) {
-        const owner = owners.get(prev);
         // The image goes when its own fade has ended, not at a time: a slow device may still be fading it.
-        afterFade(prev, { first: (settings?.crossfadeMs ?? 0) + 200, every: 200 }, () => {
-          if (owners.get(prev) === owner && !prev.classList.contains('active')) {
-            URL.revokeObjectURL(old);
-            objectUrls.delete(prev);
-            prev.removeAttribute('src');
-          }
-        });
+        imageWatches.set(prev, afterFade(prev, (settings?.crossfadeMs ?? 0) + 200, () => {
+          URL.revokeObjectURL(old);
+          objectUrls.delete(prev);
+          prev.removeAttribute('src');
+        }));
       }
     },
 

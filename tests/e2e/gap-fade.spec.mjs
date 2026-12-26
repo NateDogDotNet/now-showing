@@ -1,4 +1,4 @@
-// A band's fade-out is waited for, and each poster keeps its own fit and its image to the end of the fade (R-FILL-3, D242): cases 46 to 55.
+// A band's fade-out is waited for, and each poster keeps its own fit and its image to the end of the fade (R-FILL-3, D242): cases 46 to 57.
 // They have their own spec so that neither this one nor gap-fill.spec.mjs comes near the runner's time limit (D243). The few helpers
 // repeated here are small; importing gap-fill.spec.mjs would run all of its cases a second time.
 // Each case runs against its own mock Plex (serveArgs: []), at 1080x1920.
@@ -155,7 +155,7 @@ fadeCase('46 a band\'s fade-out is waited for however late it runs', {}, async (
   await page.clock.runFor(4501);
   assert.deepEqual(await band(page), OPEN, 'a running fade at 4501 ms keeps the box transparent');
   await page.clock.runFor(6000);
-  assert.deepEqual(await band(page), OPEN, 'and after more than ten looks, at 10501 ms: there is no upper limit');
+  assert.deepEqual(await band(page), OPEN, 'and long after, at 10501 ms: there is no upper limit');
   await sendEnd(page, '#gap-fill .gap-tint');
   assert.deepEqual(await band(page), OPEN, 'an end event while the fade still runs hands nothing back');
   await finishFades(page);
@@ -299,14 +299,23 @@ fadeCase('51 reduced motion: the poster changes at once and the band still fades
 fadeCase('52 the outgoing image stays until its fade has ended', {}, async ({ page, start, change, next }) => {
   const gone = async () => (await posters(page)).out.src === null;
   await start('tall');
+  await page.evaluate(() => {
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.__revoked = [];
+    URL.revokeObjectURL = (url) => { window.__revoked.push(url); revoke(url); };
+  });
   await change('window');
+  const old = (await posters(page)).out.src;
+  const released = () => page.evaluate((url) => window.__revoked.includes(url), old);
   await page.clock.runFor(4201);
   assert.equal(await gone(), false, 'still fading at 4201 ms');
+  assert.equal(await released(), false, 'its object URL is kept while it fades');
   await sendEnd(page, '.poster-layer:not(.active)');
   assert.equal(await gone(), false, 'an end event while it fades removes nothing');
   await finishFades(page);
   await page.clock.runFor(200);
   assert.equal(await gone(), true, 'gone after the fade');
+  assert.equal(await released(), true, 'and its object URL is released');
 
   await swallow(page);
   await change('tall');
@@ -435,6 +444,135 @@ fadeCase('55 a layout during the fade-out keeps its first look', {}, async ({ pa
     }
   }
   check('55 resize, next poster and a new Cross-fade leave one hand-back at its time');
+});
+
+// 56 (E2, E3, E10, D245): a running fade is waited for by its own end, not by look after look.
+// Input: Cross-fade 4000, a band's fade-out paused part-way, every transitionend swallowed, and the page's clock run 60 s on.
+// Right: the tint and the outgoing layer have each been looked at once (the first look), and the fade's end or cancel is then seen with the
+// clock standing still. The code of 00c1504b looked every 500 ms (the tint, 112 looks) and every 200 ms (the layer, 280) for as long as
+// the fade ran; a driven clock outruns a CSS fade, and jellyfin case 14 paid some 2100 looks for each of its rotations until it was cut off.
+// Its last part pins that waiting by the fade's end leaves no watch behind on a layer taken back for a later poster.
+fadeCase('56 a running fade is waited for without repeated looks', {}, async ({ page, start, change }) => {
+  const gone = async () => (await posters(page)).out.src === null;
+  const imageGone = () => page.waitForFunction(() => !document.querySelector('.poster-layer:not(.active)').hasAttribute('src'), null, { timeout: 5000 });
+  await start('tall');
+  await page.evaluate(() => {
+    const read = Element.prototype.getAnimations;
+    window.__looks = [];
+    Element.prototype.getAnimations = function (...args) {
+      window.__looks.push(this.classList.contains('gap-tint') ? 'tint' : this.id);
+      return read.apply(this, args);
+    };
+  });
+  await swallow(page);
+  await change('window');
+  const out = await page.evaluate(() => document.querySelector('.poster-layer:not(.active)').id);
+  await page.evaluate(() => { window.__looks = []; });
+  await page.clock.runFor(60000);
+  assert.deepEqual(await page.evaluate(() => window.__looks.sort()), [out, 'tint'].sort(), 'one look each in 60 s of a running fade');
+  assert.deepEqual(await band(page), OPEN);
+  assert.equal(await gone(), false);
+  await finishFades(page);
+  await handedBack(page);
+  await imageGone();
+
+  // Cancelled after the first look: seen at once, too.
+  await change('tall');
+  await finishFades(page);
+  await change('window');
+  await page.clock.runFor(4501);
+  await page.evaluate(() => document.getAnimations().forEach((a) => a.cancel()));
+  await handedBack(page);
+  await imageGone();
+
+  // Another fade takes the place of the one waited for: that one is waited for in turn.
+  await change('tall');
+  await finishFades(page);
+  await change('window');
+  await page.clock.runFor(4501);
+  await page.evaluate(() => {
+    const tint = document.querySelector('#gap-fill .gap-tint');
+    tint.getAnimations().forEach((a) => a.cancel());
+    tint.animate([{ opacity: 1 }, { opacity: 0 }], 4000).pause();
+  });
+  await page.clock.runFor(100);
+  assert.deepEqual(await band(page), OPEN, 'the replacing fade still runs');
+  await finishFades(page);
+  await handedBack(page);
+
+  // A new band ends the watch: the end of the fade it was waiting on closes nothing.
+  await change('tall');
+  await finishFades(page);
+  await change('window');
+  await page.clock.runFor(4501);
+  await change('tall');
+  await finishFades(page);
+  await page.clock.runFor(100);
+  assert.deepEqual(await band(page), OPEN, 'the new band stays open');
+
+  // Posters that change inside each other's fades leave no watch behind: a layer taken back has its old watch ended.
+  for (const shape of ['window', 'tall', 'window', 'tall', 'window']) {
+    await change(shape);
+    await page.clock.runFor(4501);
+  }
+  const shown = await page.evaluate(() => document.querySelector('.poster-layer.active').id);
+  await page.evaluate(() => { window.__looks = []; });
+  await page.evaluate(() => document.getAnimations().forEach((a) => a.cancel()));
+  await handedBack(page);
+  await imageGone();
+  const looked = await page.evaluate(() => window.__looks);
+  assert.deepEqual(looked.filter((id) => id === shown), [], 'no watch is left on the poster on screen');
+  assert.equal(looked.filter((id) => id.startsWith('poster-')).length, 1, `one image watch: ${looked}`);
+  check('56 one look for a running fade; its end, cancel or replacement is followed without the clock');
+});
+
+// 57 (E2, O1, D246): an animation that has finished but keeps its end state is no fade.
+// Input: Cross-fade 4000, a band's fade-out, and on each watched node (the tint, the outgoing layer) a finished animation with
+// fill 'forwards', which getAnimations() goes on returning. Right: the band and the image are handed back within their margins, or by
+// the fade's own end event with the clock standing still, and the page still answers. Without the playState filter a look finds that
+// animation, its `finished` has settled, and it looks again in the next microtask without end: the page hangs, and the limit below,
+// the test runner's own and no timer of the page's, fails the case.
+fadeCase('57 a finished animation that keeps its end state holds no watch', {}, async ({ page, start, change }) => {
+  const keepEnds = () => page.evaluate(() => {
+    const nodes = [document.querySelector('#gap-fill .gap-tint'), document.querySelector('.poster-layer:not(.active)')];
+    window.__kept = nodes.map((node) => node.animate([{ outlineColor: 'red' }, { outlineColor: 'red' }], { duration: 40, fill: 'forwards' }));
+    window.__kept.forEach((a) => a.finish());
+  });
+  const kept = () => page.evaluate(() => window.__kept.map((a) => a.effect.target.getAnimations().includes(a) && a.playState));
+  const handed = async () => [await band(page), (await posters(page)).out.src];
+  const answers = async (act) => {
+    let timer;
+    const hung = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('the page no longer answers')), 20000); });
+    try {
+      await Promise.race([act(), hung]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  await answers(async () => {
+    // The timed look: every end event is missed.
+    await start('tall');
+    await swallow(page);
+    await change('window');
+    await keepEnds();
+    await finishFades(page);
+    await page.clock.runFor(4500);
+    assert.deepEqual(await handed(), [BACK, null], 'the timed looks: handed back by crossfadeMs + 500');
+    assert.deepEqual(await kept(), ['finished', 'finished'], 'both animations were there to be seen');
+
+    // The end event: the clock does not move.
+    await page.evaluate(() => window.__kept.forEach((a) => a.cancel()));
+    await swallow(page, false);
+    await change('tall');
+    await finishFades(page);
+    await change('window');
+    await keepEnds();
+    await finishFades(page);
+    await handedBack(page);
+    await page.waitForFunction(() => !document.querySelector('.poster-layer:not(.active)').hasAttribute('src'), null, { timeout: 5000 });
+    assert.deepEqual(await kept(), ['finished', 'finished']);
+  });
+  check('57 a finished fill-forwards animation holds neither the band nor the image, and the page answers');
 });
 
 // ---------- run ----------
