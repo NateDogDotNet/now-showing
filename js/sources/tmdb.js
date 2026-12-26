@@ -119,6 +119,9 @@ export function certificationOf(type, reply) {
   return values.reduce((top, v) => (top === '' || ratingRank(v) > ratingRank(top) ? v : top), '');
 }
 
+/** The page of a title on themoviedb.org, or null unless the type is 'movie' or 'tv' and the id is digits (`titleLink`, js/sources/index.js). */
+export const tmdbPage = (type, id) => ((type === 'movie' || type === 'tv') && /^[0-9]+$/.test(String(id ?? '')) ? `https://www.themoviedb.org/${type}/${id}` : null);
+
 const KEY_FORM = /^(movie|tv):([0-9]+)$/;
 /** `{ type, id }` of a poster's `ratingKey` (`movie:603`, `tv:1399`), or null. */
 export function parseRatingKey(ratingKey) {
@@ -284,6 +287,12 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
 
   return {
     label: 'TMDB',
+
+    /** The title's page on themoviedb.org (R-QR-1); it needs no request and no key. */
+    async titleLink(poster) {
+      const { type, id } = parseRatingKey(poster?.ratingKey) ?? { type: poster?.tmdbType, id: poster?.tmdbId };
+      return tmdbPage(type, id);
+    },
 
     /** Test connection (D210 4): 200 with `success: true` is connected; 401, 403 or `success: false` is kind `auth`; anything else is what `request` says. */
     async identity() {

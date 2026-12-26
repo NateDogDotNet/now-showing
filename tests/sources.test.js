@@ -48,7 +48,7 @@ test('createSource refuses an unknown serverType with an error of kind config', 
 
 test('the adapter object has exactly the members the interface lists', () => {
   const source = createSource({ ...connection });
-  const expected = ['identity', 'publicIdentity', 'libraries', 'libraryCount', 'sessions', 'pool', 'sourceItems', 'genres', 'houses', 'collections', 'playlists', 'item', 'items', 'imageUrl', 'nowPlaying', 'label'];
+  const expected = ['identity', 'publicIdentity', 'libraries', 'libraryCount', 'sessions', 'pool', 'sourceItems', 'genres', 'houses', 'collections', 'playlists', 'item', 'items', 'imageUrl', 'nowPlaying', 'titleLink', 'label'];
   // The Plex adapter has the common members and, beside them, the members only it has (Play now, D192 4): both lists are pinned, nothing else is there.
   assert.deepEqual(Object.keys(source).sort(), [...expected, ...PLEX_ONLY_MEMBERS].sort());
   assert.deepEqual([...SOURCE_MEMBERS].sort(), [...expected].sort());
@@ -986,4 +986,189 @@ test('a Plex reply in XML gives the cast too', () => {
   assert.deepEqual(p.cast, ['Ann', 'Bo']);
   assert.equal(p.criticScore, 81);
   assert.equal(p.addedAt, 1_700_000_000_000);
+});
+
+// ---- titleLink (2.6, R-QR-1): the page of a title, for the code of its poster ----
+
+const LINK_TOKEN = 'S3CRET to/ken+x=';
+const LINK_TMDB_KEY = '0123456789abcdef0123456789abcdef';
+const LINK_HOST = 'media.home.test';
+const linkSettings = (serverType, extra = {}) => ({ serverType, serverUrl: `http://${LINK_HOST}:32400`, plexToken: LINK_TOKEN, tmdbKey: LINK_TMDB_KEY, serverUserId: 'u1', ...extra });
+/** A fetch that says only who the server is (the one request a link may need), and records what was asked. */
+const identFetch = (ident = 'mach 1') => {
+  const calls = [];
+  return { calls, fetchImpl: async (url) => (calls.push(new URL(url)), jsonResponse({ MediaContainer: { machineIdentifier: ident } })) };
+};
+const linkSource = (serverType, extra, ident) => {
+  const io = identFetch(ident);
+  return { ...io, source: createSource(linkSettings(serverType, extra), { fetchImpl: io.fetchImpl }) };
+};
+const linkOf = (serverType, poster, allowLan = false, extra = {}) => linkSource(serverType, extra).source.titleLink(poster, { allowLan });
+
+const plexFilmPoster = { ratingKey: '3', itemType: 'movie', serverIdent: 'abc123', source: 'random' };
+const mbFilmPoster = { ratingKey: 'f1', itemType: 'movie', tmdbId: '603', tmdbType: 'movie', source: 'random' };
+const tmdbFilmPoster = { ratingKey: 'movie:603', itemType: 'movie', tmdbId: '603', tmdbType: 'movie', source: 'random' };
+
+test('every adapter links a title in its own form', async () => {
+  assert.equal(await linkOf('plex', plexFilmPoster), 'https://app.plex.tv/desktop/#!/server/abc123/details?key=%2Flibrary%2Fmetadata%2F3');
+  const asking = linkSource('plex');
+  assert.equal(await asking.source.titleLink({ ratingKey: '7', itemType: 'show' }, { allowLan: false }), 'https://app.plex.tv/desktop/#!/server/mach%201/details?key=%2Flibrary%2Fmetadata%2F7', 'the server is asked when the poster has no identifier');
+  assert.equal(asking.calls.length, 1);
+  assert.equal(await linkSource('plex', {}, '').source.titleLink({ ratingKey: '7', itemType: 'movie' }, {}), null, 'no identifier');
+  const down = createSource(linkSettings('plex'), { fetchImpl: async () => { throw new TypeError('down'); } });
+  assert.equal(await down.titleLink({ ratingKey: '7', itemType: 'movie' }, {}), null, 'it never throws');
+  const cached = linkSource('plex');
+  assert.equal(await cached.source.titleLink({ ratingKey: '7', itemType: 'movie', source: 'cache' }, {}), null, 'a cached poster waits for no request');
+  assert.equal(cached.calls.length, 0);
+  assert.equal(await linkOf('plex', { ratingKey: '7', serverIdent: 'abc' }), null, 'a title of no known type may be an episode');
+
+  assert.equal(await linkOf('tmdb', tmdbFilmPoster), 'https://www.themoviedb.org/movie/603');
+  assert.equal(await linkOf('tmdb', { ratingKey: 'tv:1399' }, true), 'https://www.themoviedb.org/tv/1399');
+  assert.equal(await linkOf('tmdb', { ratingKey: 'x' }), null);
+
+  for (const type of ['jellyfin', 'emby']) {
+    assert.equal(await linkOf(type, mbFilmPoster), 'https://www.themoviedb.org/movie/603', type);
+    assert.equal(await linkOf(type, { ratingKey: 'f2', itemType: 'show', tmdbId: '77', tmdbType: 'tv' }), 'https://www.themoviedb.org/tv/77', type);
+    assert.equal(await linkOf(type, { ratingKey: 'f1', itemType: 'movie' }), null, `${type}: no TMDB id`);
+  }
+  assert.equal(await linkOf('jellyfin', mbFilmPoster, true), `http://${LINK_HOST}:32400/web/#/details?id=f1`);
+  assert.equal(await linkOf('emby', mbFilmPoster, true), `http://${LINK_HOST}:32400/web/index.html#!/item?id=f1`);
+  assert.equal(await linkOf('jellyfin', mbFilmPoster, true, { serverUrl: `http://${LINK_HOST}/jf/` }), `http://${LINK_HOST}/jf/web/#/details?id=f1`, 'a base path stays');
+
+  // One request serves those who ask while it is under way; a failed one is asked again.
+  let failing = true;
+  let requests = 0;
+  const flaky = createSource(linkSettings('plex'), { fetchImpl: async () => (requests++, failing ? jsonResponse({}, 500) : jsonResponse({ MediaContainer: { machineIdentifier: 'm' } })) });
+  const wanted = { ratingKey: '7', itemType: 'movie' };
+  assert.deepEqual(await Promise.all([flaky.titleLink(wanted, {}), flaky.titleLink(wanted, {})]), [null, null]);
+  assert.equal(requests, 1);
+  failing = false;
+  // No pause after a failed read (D257): the next poster that asks has a read of its own, in the same instant.
+  assert.ok(await flaky.titleLink(wanted, {}));
+  assert.equal(requests, 2);
+  // What was read answers every later poster, for its link and for its own field.
+  assert.ok(await flaky.titleLink(wanted, {}));
+  assert.equal(await flaky.machineIdentifier({ spare: true }), 'm');
+  assert.equal(requests, 2);
+  // Play now does not spare: a person's tap reads fresh, and what was read before still answers a poster when that fails.
+  failing = true;
+  await assert.rejects(flaky.machineIdentifier());
+  assert.equal(await flaky.machineIdentifier({ spare: true }), 'm');
+  assert.equal(requests, 3);
+  // Over several servers the word reaches the poster's own server.
+  const spared = createSources({ serverType: 'plex', serverUrl: 'http://one.test', plexToken: 't', serverId: 'aaa', serverCarried: false, servers: [{ id: 'bbb', type: 'plex', url: 'http://two.test', token: 'u' }] }, { fetchImpl: async () => (requests++, jsonResponse({ MediaContainer: { machineIdentifier: 'two' } })) });
+  assert.equal(await spared.machineIdentifier({ id: '@bbb/3' }), 'two');
+  assert.equal(await spared.machineIdentifier({ id: '@bbb/3', spare: true }), 'two');
+  assert.equal(requests, 4, 'one read');
+
+  // `titleLink.gave` (D252): the posters this client has given, and no other.
+  const listed = { Metadata: [{ ratingKey: '3', type: 'movie', thumb: '/t/3' }], Items: [{ Id: 'f1', Type: 'Movie', ImageTags: { Primary: 't' } }] };
+  const gives = async (url) => jsonResponse(String(url).includes('/Items') ? { Items: listed.Items } : { MediaContainer: { Metadata: listed.Metadata } });
+  for (const [type, extra] of [['plex', {}], ['jellyfin', {}], ['emby', {}]]) {
+    for (const member of ['pool', 'sourceItems']) {
+      const source = createSource(linkSettings(type, extra), { fetchImpl: gives });
+      const before = { thumb: type === 'plex' ? '/t/3' : 'f1' };
+      assert.equal(source.titleLink.gave(before, { allowLan: true }), false, `${type} ${member}: not yet`);
+      const [poster] = await source[member](member === 'pool' ? { libraryKey: '1' } : { kind: 'collection', key: '1' }, { unwatchedOnly: false });
+      assert.equal(source.titleLink.gave(poster, { allowLan: true }), true, `${type} ${member}`);
+    }
+  }
+  assert.equal(createSource(linkSettings('jellyfin')).titleLink.gave({ thumb: 'f1' }, { allowLan: false }), true, 'without the address nothing of this server is in the link');
+  const both = createSources({ serverType: 'jellyfin', serverUrl: 'http://one.test', plexToken: 't', serverId: 'aaa', serverCarried: false, servers: [{ id: 'bbb', type: 'emby', url: 'http://two.test', token: 'u' }] }, { fetchImpl: gives });
+  const [ofTwo] = await both.pool({ libraryKey: '@bbb/1' });
+  assert.equal(both.titleLink.gave(ofTwo, { allowLan: true }), true);
+  assert.equal(both.titleLink.gave({ ratingKey: '@aaa/f1', thumb: '@aaa/f1' }, { allowLan: true }), false, 'the other server gave nothing');
+  // `titleLink.wantsIdent`: over several servers the poster's own says it; only Plex ever does.
+  const mixed = createSources({ serverType: 'plex', serverUrl: 'http://one.test', plexToken: 't', serverId: 'aaa', serverCarried: false, servers: [{ id: 'bbb', type: 'emby', url: 'http://two.test', token: 'u' }] }, { fetchImpl: gives });
+  assert.equal(mixed.titleLink.wantsIdent({ ratingKey: '@aaa/3', itemType: 'movie' }), true);
+  assert.equal(mixed.titleLink.wantsIdent({ ratingKey: '@aaa/3', itemType: 'movie', source: 'cache' }), false);
+  assert.equal(mixed.titleLink.wantsIdent({ ratingKey: '@aaa/3', itemType: 'movie', serverIdent: 'x' }), false, 'the poster names its server');
+  assert.equal(mixed.titleLink.wantsIdent({ ratingKey: '@bbb/f1', itemType: 'movie' }), undefined);
+  assert.equal(mixed.titleLink.wantsIdent({ ratingKey: '@zzz/3', itemType: 'movie' }), undefined, 'a server that is gone');
+
+  // Two servers in one household: the link is of the poster's own server.
+  const identities = { 'one.test': 'ident-one', 'two.test': 'ident-two' };
+  const fetchImpl = async (url) => jsonResponse({ MediaContainer: { machineIdentifier: identities[new URL(url).hostname] } });
+  const plexes = createSources({ serverType: 'plex', serverUrl: 'http://one.test', plexToken: 't', serverId: 'aaa', serverCarried: false, servers: [{ id: 'bbb', type: 'plex', url: 'http://two.test', token: 'u' }] }, { fetchImpl });
+  for (const [scope, ident] of [['aaa', 'ident-one'], ['bbb', 'ident-two']]) {
+    assert.equal(await plexes.titleLink({ ratingKey: `@${scope}/3`, itemType: 'movie' }, { allowLan: false }), `https://app.plex.tv/desktop/#!/server/${ident}/details?key=%2Flibrary%2Fmetadata%2F3`);
+  }
+  assert.equal(await plexes.titleLink({ ratingKey: '@zzz/3', itemType: 'movie' }, {}), null, 'a server that is gone');
+  const jellies = createSources({ serverType: 'jellyfin', serverUrl: 'http://one.test', plexToken: 't', serverId: 'aaa', serverCarried: false, servers: [{ id: 'bbb', type: 'emby', url: 'http://two.test', token: 'u' }] }, { fetchImpl });
+  assert.equal(await jellies.titleLink({ ratingKey: '@aaa/f1', itemType: 'movie' }, { allowLan: true }), 'http://one.test/web/#/details?id=f1');
+  assert.equal(await jellies.titleLink({ ratingKey: '@bbb/f1', itemType: 'movie' }, { allowLan: true }), 'http://two.test/web/index.html#!/item?id=f1');
+});
+
+const EVERY_POSTER = [
+  plexFilmPoster,
+  { ratingKey: '501', itemType: 'episode', seriesKey: '3', seriesTmdbId: '1399' },
+  mbFilmPoster,
+  tmdbFilmPoster,
+  { ratingKey: '9', itemType: 'movie' },
+];
+/** Every link every adapter gives for every poster above, `allowLan` both ways. */
+async function everyLink(extra = {}) {
+  const links = [];
+  for (const type of ['plex', 'jellyfin', 'emby', 'tmdb'])
+    for (const poster of EVERY_POSTER)
+      for (const allowLan of [false, true]) links.push({ type, allowLan, link: await linkOf(type, poster, allowLan, extra) });
+  return links;
+}
+
+test('a title link never holds a token or a key', async () => {
+  const links = (await everyLink()).filter((l) => l.link !== null);
+  assert.ok(links.length > 15);
+  for (const { type, link } of links) {
+    for (const secret of [LINK_TOKEN, LINK_TMDB_KEY]) {
+      for (const form of [secret, encodeURIComponent(secret), encodeURI(secret), encodeURIComponent(encodeURIComponent(secret)), new URLSearchParams({ s: secret }).toString().slice(2)]) {
+        assert.equal(link.includes(form), false, `${type}: ${link}`);
+      }
+    }
+  }
+});
+
+test('a title link holds a home address only when it is allowed', async () => {
+  const links = await everyLink();
+  for (const { type, allowLan, link } of links) if (!allowLan) assert.equal(String(link).includes(LINK_HOST), false, `${type}: ${link}`);
+  assert.ok(links.some((l) => l.allowLan && String(l.link).includes(LINK_HOST)), 'and the check can see it');
+  assert.equal(await linkOf('jellyfin', { ratingKey: 'f1', itemType: 'movie' }), null, 'no fall back to the address');
+
+  // A cached Jellyfin or Emby title gets TMDB's page or none, also with the address allowed (D255 2).
+  const items = async () => jsonResponse({ Items: [{ Id: 'f1', Type: 'Movie', ImageTags: { Primary: 't' } }] });
+  for (const type of ['jellyfin', 'emby']) {
+    assert.equal(await linkOf(type, { ...mbFilmPoster, source: 'cache' }, true), 'https://www.themoviedb.org/movie/603', type);
+    assert.equal(await linkOf(type, { ratingKey: 'f1', itemType: 'movie', source: 'cache' }, true), null, type);
+    // Two servers, one id and one picture path: each client knows only the posters it gave itself.
+    const [one, two] = ['one.test', 'two.test'].map((host) => createSource(linkSettings(type, { serverUrl: `http://${host}` }), { fetchImpl: items }));
+    const [ofOne] = await one.pool({ libraryKey: '1' });
+    const [ofTwo] = await two.pool({ libraryKey: '1' });
+    assert.equal(ofOne.thumb, ofTwo.thumb);
+    assert.equal(one.titleLink.gave({ ...ofOne }, { allowLan: true }), true, `${type}: a copy is still its poster`);
+    assert.equal(two.titleLink.gave(ofOne, { allowLan: true }), false, `${type}: not the other server's`);
+  }
+});
+
+test('a title link leaves out a name and password in the address', async () => {
+  const serverUrl = `https://someuser:hunter2@${LINK_HOST}:8920/base?api_key=abc#frag`;
+  assert.equal(await linkOf('jellyfin', mbFilmPoster, true, { serverUrl }), `https://${LINK_HOST}:8920/base/web/#/details?id=f1`);
+  assert.equal(await linkOf('emby', mbFilmPoster, true, { serverUrl }), `https://${LINK_HOST}:8920/base/web/index.html#!/item?id=f1`);
+  for (const bad of ['not an address', '', 'file:///etc/passwd', 'javascript:alert(1)']) assert.equal(await linkOf('jellyfin', mbFilmPoster, true, { serverUrl: bad }), null, bad);
+});
+
+test('an episode links its series in every form and never itself', async () => {
+  const episode = { ratingKey: '501', itemType: 'episode', seriesKey: '3', seriesTmdbId: '1399', serverIdent: 'abc' };
+  const plex = await linkOf('plex', episode);
+  assert.ok(plex.endsWith('%2F3'), plex);
+  assert.equal(plex.includes('501'), false);
+  const mb = { ratingKey: 's3', itemType: 'episode', seriesKey: 's3', seriesTmdbId: '1399' };
+  const own = { ...mb, ratingKey: 'e501' };
+  for (const type of ['jellyfin', 'emby']) {
+    assert.equal(await linkOf(type, own), 'https://www.themoviedb.org/tv/1399', type);
+    const lan = await linkOf(type, own, true);
+    assert.ok(lan.endsWith('=s3'), lan);
+    assert.equal(await linkOf(type, { ...own, seriesTmdbId: undefined }), null, `${type}: no series TMDB id`);
+    assert.equal(await linkOf(type, { ...own, seriesTmdbId: undefined, tmdbId: '999', tmdbType: 'movie' }), null, `${type}: an episode's own TMDB id is not its series'`);
+    assert.equal(await linkOf(type, { ...own, seriesKey: undefined }, true), null, `${type}: no series id`);
+  }
+  assert.equal(await linkOf('plex', { ...episode, seriesKey: undefined }), null);
 });

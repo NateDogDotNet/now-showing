@@ -28,6 +28,10 @@
 //   item(id)                              one poster, or an error of kind 'http' when it is gone
 //   items(ids)                            several posters in one request; ids the server does not return are absent
 //   imageUrl(thumb, { width, height, backdrop })   the address of a resized poster image; with `backdrop: true`, `thumb` is a poster's `backdrop` and the image is its background art
+//   titleLink(poster, { allowLan })       a promise of the address of the title's page, or null (R-QR-1); never throws, and never holds a token or a key.
+//                                         Only with `allowLan` may it hold the server's own address, and on Jellyfin and Emby never for a cached poster. An episode links its series and never itself.
+//                                         `titleLink.gave(poster, { allowLan })` (not on TMDB): may this client be asked for this poster (D252)
+//                                         `titleLink.wantsIdent(poster)` (Plex): the link needs the server's identifier, read from the server, so a null one may come later
 //   nowPlaying(sessions, settings)        the poster of the playing session that counts (settings.username, .includeEpisodes), or null;
 //                                         it also carries viewOffset, playerTitle, playerState and paused (ms, text, text, boolean)
 //
@@ -77,7 +81,8 @@
 // Play now (R-PLAY-1, D191, D192 4) is the Plex adapter's alone (PLEX_ONLY_MEMBERS below, ordinary members of it); Jellyfin and Emby have none of them, and the
 // source over several servers routes them by the poster's id and throws an error of kind 'config' for a poster of one of them:
 //   savedPosition({ id, key })            the saved position of one item in ms, 0 when it has none; `key` is the item's own key, `id` the poster's `ratingKey` (which says which server)
-//   machineIdentifier({ id })             the poster's own server's identifier, read before the last check of a send, because the play command carries it
+//   machineIdentifier({ id, spare })      the poster's own server's identifier, read before the last check of a send, because the play command carries it;
+//                                         with `spare` (a poster's own field) an identifier already read answers, without a request
 //   play({ id, key, offset, target, machineIdentifier })   asks the poster's own server to play the item on the player whose client identifier is `target`, starting at `offset` ms
 // A poster of a Plex server also carries `kind` ('movie', 'episode', ...) and `playKey` (the item's own key; an episode's `ratingKey` is its series'), left off when the server sent no type.
 // Players are not an adapter member: `readPlayers(settings, { clientId })` below reads the Plex players of the household from plex.tv and from each Plex server's own client list (D199; Settings, Allowed devices).
@@ -95,7 +100,7 @@ export { DEFAULT_LIBRARY, discoverKey, sourceOf, validYear } from './tmdb.js'; /
 
 /** The members every adapter object has, in the order the list above gives them. */
 export const SOURCE_MEMBERS = [
-  'label', 'identity', 'publicIdentity', 'libraries', 'libraryCount', 'sessions', 'pool', 'sourceItems', 'genres', 'houses', 'collections', 'playlists', 'item', 'items', 'imageUrl', 'nowPlaying',
+  'label', 'identity', 'publicIdentity', 'libraries', 'libraryCount', 'sessions', 'pool', 'sourceItems', 'genres', 'houses', 'collections', 'playlists', 'item', 'items', 'imageUrl', 'nowPlaying', 'titleLink',
 ];
 
 /** The members only the Plex adapter has (Play now); every adapter has SOURCE_MEMBERS, the Plex adapter and the source over several servers have these too. */
@@ -320,8 +325,25 @@ export function createSources(settings, opts = {}) {
     return (await genreLists.get(id)).filter((g) => wanted.has(g.title.toLowerCase())).map((g) => g.key || g.title);
   }
 
+  // The poster's own server, and the poster as that server knows it.
+  const bare = (poster) => ({ ...poster, ratingKey: splitKey(poster.ratingKey).key, thumb: splitKey(poster.thumb).key });
+  const titleLink = async (poster, options) => {
+    try {
+      const m = owner(poster?.ratingKey);
+      return m ? await m.source.titleLink(bare(poster), options) : null;
+    } catch {
+      return null;
+    }
+  };
+  titleLink.gave = (poster, options) => {
+    const m = owner(poster?.ratingKey);
+    return m ? m.source.titleLink.gave?.(bare(poster), options) : undefined;
+  };
+  titleLink.wantsIdent = (poster) => owner(poster?.ratingKey)?.source.titleLink.wantsIdent?.(bare(poster));
+
   return {
     multi: true,
+    titleLink,
     label: usable[0]?.source.label || 'Plex',
 
     /** The identity of the first server that answers, in list order, with its place in the list as `slot`; it throws the first error only when none answers. */
@@ -437,10 +459,10 @@ export function createSources(settings, opts = {}) {
       return m.source.savedPosition({ id, key });
     },
 
-    async machineIdentifier({ id }) {
+    async machineIdentifier({ id, spare }) {
       const [m] = route(id);
       if (typeof m.source.machineIdentifier !== 'function') throw noPlayer(m);
-      return m.source.machineIdentifier({ id });
+      return m.source.machineIdentifier({ id, spare });
     },
 
     // An async function runs up to its first `await` in the turn it is called, so the request below is started in that turn (nothing waits between a caller's last check and it).

@@ -244,6 +244,7 @@ test('a Jellyfin movie maps to the poster shape the engine reads', async () => {
     tagline: 'The Grand Marquee: one night only.',
     cast: ['Ada Marlow', 'Ben Fairley', 'Cora Vance'],
     criticScore: 90,
+    [Symbol.for('now-showing.givenBy')]: { label: 'Jellyfin' },
   });
   const fresh = all.find((p) => p.title === 'Midnight Projector');
   assert.equal('viewCount' in fresh, false, 'a play count of 0 is left off');

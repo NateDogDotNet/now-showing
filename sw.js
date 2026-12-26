@@ -40,6 +40,7 @@ const SHELL = [
   'js/poster-pin.js',
   'js/profiles.js',
   'js/qr.js',
+  'js/qr-encode.js',
   'js/ratings.js',
   'js/reload.js',
   'js/schedule.js',

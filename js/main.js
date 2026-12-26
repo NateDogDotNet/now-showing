@@ -283,12 +283,14 @@ function syncServerIdent(poster) {
   const keyOf = (entry) => `${entry?.id}|${entry?.url}`;
   const server = asked();
   if (server?.type !== 'plex') return;
+  // A picture the source in use did not give was chosen from the server before a Save: it gets no identifier, on itself or in its entry (D252).
+  if (client.titleLink.gave?.(poster) === false) return;
   const key = keyOf(server);
   let read = serverIdents.get(key);
   if (!read) {
     read = { value: '' };
     serverIdents.set(key, read);
-    read.answer = client.machineIdentifier({ id: poster.ratingKey }).then(
+    read.answer = client.machineIdentifier({ id: poster.ratingKey, spare: true }).then(
       (ident) => (read.value = ident),
       () => {
         serverIdents.delete(key);
