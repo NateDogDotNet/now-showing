@@ -2336,7 +2336,7 @@ How it is drawn:
 | # | Case | Words |
 |---|---|---|
 | I1 | `tagline` | the tagline |
-| I2 | `cast` | "Starring A, B and C"; two names "A and B"; one name alone |
+| I2 | `cast` | "Starring A, B and C"; two names "Starring A and B"; one name "Starring A" (D256: the word leads every cast line, so a bare name is never read as a tagline) |
 | I3 | `score`, `criticScore` known (1 to 100) | "Critics 84 %" |
 | I4 | `score`, no critic score, `audienceRating` known (above 0, at most 10) | "Audience 8.1 / 10", one decimal |
 | I5 | the title has no such field | nothing; no other field takes its place |
