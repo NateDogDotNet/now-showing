@@ -209,10 +209,31 @@ function blockPoster() {
   syncPlayNow();
 }
 
+/**
+ * This session, unless the limit in force hides its title (null then): the engine's own rule, for a session it judged earlier too (D254 1).
+ * A pinned poster stays up by its pin, but the player that shows it is not named.
+ */
+function sessionInForce(session) {
+  const inForce = inForceSettings();
+  return session && (inForce.limitNowPlaying === false || allows(inForce.maxContentRating, session.contentRating)) ? session : null;
+}
+
+// What the display was last given, kept here because the engine holds no session while it asks the server, or once a Save has rebuilt it:
+// the session of the label and the bar, and the one of the last draw (of a poster that waits to be drawn, or that came up with it).
+let labelledSession = null;
+let drawnSession = null;
+
+/** A session the display has whose title the limit in force hides is over: label, bar, caption and frame. An allowed one is left alone. */
+function endHiddenSessions() {
+  if (labelledSession && !sessionInForce(labelledSession)) display.setNowPlaying(null);
+  if (drawnSession && !sessionInForce(drawnSession)) display.endSession();
+}
+
 /** Whatever is on screen is checked against the limit in force now: a poster that is not allowed comes off at once, a fading one is cut. */
 function enforceOnScreen() {
   if (display.currentPoster && !allowedOnScreen(display.currentPoster)) blockPoster();
   else cutOutgoing(); // a poster still fading out under a crossfade is not allowed to finish its fade (C7M1)
+  endHiddenSessions();
 }
 
 // The slot in force changes at a slot boundary with no Save and no reload. A one second check (as sleep and the daily reload
@@ -241,10 +262,11 @@ const limitWatch = createLimitWatch({
  * session's poster is on screen and allowed there (the engine already drops a title the limit hides).
  */
 function updateNowPlaying() {
-  const session = engine?.session;
+  const session = sessionInForce(engine?.session); // a poll that was on its way when the limit changed was judged under the old one
   const shown = display.currentPoster;
   const live = session && shown && shown.source === 'now-playing' && shown.ratingKey === session.ratingKey && allowedOnScreen(shown);
-  display.setNowPlaying(live ? session : null);
+  labelledSession = live ? session : null;
+  display.setNowPlaying(labelledSession);
 }
 
 // The server identifiers read in this page (C12), by server: the answer, or the read under way.
@@ -299,9 +321,10 @@ const mayShow = (poster) => allowedOnScreen(poster) && inSelectionNow(poster);
 async function showPoster(poster, image, logo = null, asked = logoKey(state.settings)) {
   if (!mayShow(poster)) return 'refused'; // a draw that finishes after a boundary meets the selection in force now (D120 6)
   const outgoing = display.currentPoster;
-  const playing = engine?.session;
+  const playing = sessionInForce(engine?.session);
   const session = poster.source === 'now-playing' && playing?.ratingKey === poster.ratingKey ? playing : null;
   syncServerIdent(poster);
+  drawnSession = session;
   const result = await display.show(poster, image, { logo, session, allowed: () => mayShow(poster) });
   if (result !== 'shown') {
     if (result === 'refused') enforceOnScreen(); // the poster on screen may be above the new limit too
@@ -420,6 +443,7 @@ async function tick({ force = false, notify = false } = {}) {
     const polled = !(state.asleep || state.tvWaking);
     const deciding = engine;
     const decision = polled ? await deciding.decide({ force: force || state.retryRefused || document.body.classList.contains('poster-blocked'), sessions, sessionsError }) : null;
+    endHiddenSessions(); // decide() read the limit before it waited: the limit in force may hide that session by now
     // The session of the poster on screen is over (C14): the overlays hear it now, before anything waits for an image or a frame.
     const shown = display.currentPoster;
     if (polled && shown?.source === 'now-playing' && deciding.session?.ratingKey !== shown.ratingKey) display.endSession();

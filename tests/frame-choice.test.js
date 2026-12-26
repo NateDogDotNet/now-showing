@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { frameInForce } from '../js/frame-choice.js';
 import { defaults } from '../js/settings.js';
 
@@ -123,4 +124,59 @@ test('an unknown frame id gives the marquee', () => {
   assert.equal(frameInForce(rotating('daily', [], { frameId: 'nope' }), at(date)), 'marquee');
   assert.equal(frameInForce(undefined, at(date)), 'marquee');
   assert.equal(frameInForce({ ...d, frameId: 'gallery' }, at(date)), 'gallery');
+});
+
+// ---------- Rows F1 and F2 (2.6.0, `marquee-captions`) ----------
+
+const NOON = local(2026, 6, 1, 12);
+const playingPoster = { ratingKey: '3', source: 'now-playing' };
+const soonPoster = { ratingKey: '3', source: 'random', releaseDate: '2027-01-01' };
+const session = { ratingKey: '3', playerTitle: 'Kitchen' };
+/** A season frame and a profile in force: F1 and F2 come before both, and before the rotation. */
+const busy = (extra = {}) => rotating('daily', ['deco'], { seasonFrameId: 'minimal', profileName: 'Kids', frameId: 'marquee-glow', frameNowPlaying: 'neon', frameComingSoon: 'drive-in', ...extra });
+
+test('the frame for what is playing comes before every other', () => {
+  const ctx = { poster: playingPoster, session, date: NOON };
+  assert.equal(frameInForce(busy(), ctx), 'neon');
+  assert.equal(frameInForce(busy({ frameComingSoon: '' }), { ...ctx, poster: { ...playingPoster, releaseDate: '2027-01-01' } }), 'neon', 'and before coming soon');
+  assert.equal(frameInForce(busy({ frameNowPlaying: '' }), ctx), 'minimal', 'not set: the season');
+  assert.equal(frameInForce(busy({ frameNowPlaying: 'gallery', frameId: 'custom' }), ctx), 'gallery');
+  assert.equal(frameInForce(busy({ frameNowPlaying: 'nope' }), ctx), 'marquee', 'an unknown id gives the marquee');
+  assert.equal(frameInForce({ ...defaults(), frameId: 'none', frameNowPlaying: 'neon' }, ctx), 'neon', 'over no frame');
+});
+
+test('the frame for a coming title comes next', () => {
+  const ctx = { poster: soonPoster, session: null, date: NOON };
+  assert.equal(frameInForce(busy(), ctx), 'drive-in');
+  assert.equal(frameInForce(busy({ frameComingSoon: '' }), ctx), 'minimal', 'empty: the season still holds');
+  assert.equal(frameInForce(busy({ frameComingSoon: '', seasonFrameId: '' }), ctx), 'marquee-glow', 'then the profile');
+  assert.equal(frameInForce(busy(), { poster: { ratingKey: '3', source: 'random' }, session: null, date: NOON }), 'minimal', 'a title that is not coming');
+  assert.equal(frameInForce(busy(), { poster: soonPoster, session: null, date: local(2020, 6, 1) }), 'minimal', 'a clock that is not set');
+  assert.equal(frameInForce(busy(), { poster: null, session: null, date: NOON }), 'minimal', 'nothing on screen');
+  // An occasion rule that throws is no occasion (D254 3): the frames are chosen as without one, and nothing is thrown.
+  const occasionOf = () => {
+    throw new Error('rule fault');
+  };
+  assert.equal(frameInForce(busy(), { ...ctx, occasionOf }), 'drive-in');
+  assert.equal(frameInForce(busy(), { ...ctx, occasionOf: () => ({ text: 'x' }) }), 'minimal', 'the rule given is the one asked: an occasion comes before coming soon');
+  assert.equal(frameInForce(busy(), { poster: { ratingKey: '3', source: 'random' }, session: null, date: NOON, occasionOf }), 'minimal');
+});
+
+test('the frame follows the poster source with captions on or off and goes back when the session is gone', () => {
+  // A failing overlay module must not take the frame choice with it: nothing here comes from the overlay's module.
+  const source = readFileSync(new URL('../js/frame-choice.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /(from|import)\s*\(?\s*['"][^'"]*captions\.js['"]/);
+  // And the overlay takes the namespace: a named import would not link against a stand-in that has `frameInForce` only.
+  const overlay = readFileSync(new URL('../js/captions.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(overlay, /(import|export)\s*\{[^}]*\}\s*from\s*['"]\.\/frame-choice\.js['"]/);
+  for (const captions of [true, false]) {
+    const settings = { ...defaults(), captions, frameNowPlaying: 'neon', frameComingSoon: 'deco' };
+    assert.equal(frameInForce(settings, { poster: playingPoster, session, date: NOON }), 'neon', `captions ${captions}`);
+    assert.equal(frameInForce(settings, { poster: soonPoster, session: null, date: NOON }), 'deco', `captions ${captions}`);
+    // M8 and M18: a poster that was playing and has no session of its own any more takes the household's frame back.
+    for (const gone of [null, undefined, { ratingKey: '4' }]) {
+      assert.equal(frameInForce(settings, { poster: playingPoster, session: gone, date: NOON }), 'marquee', `captions ${captions}`);
+    }
+  }
+  assert.equal(frameInForce({ ...defaults(), frameId: 'none', frameNowPlaying: 'neon' }, { poster: playingPoster, session: null, date: NOON }), 'none');
 });
