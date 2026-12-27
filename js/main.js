@@ -31,7 +31,7 @@ import { createSleepControl, playbackMatters } from './sleep-control.js';
 import { createTvPower, DIAG_TEMP_MS } from './tv-power.js';
 import { actionButton, clientId as getClientId, createLog, formatDuration, safeStorage, sleep, toast } from './util.js';
 
-export const VERSION = '2.5.3';
+export const VERSION = '2.6.0';
 
 const carriedPlayback = takeCarriedPlayback();
 
@@ -1880,34 +1880,32 @@ async function boot() {
   announceWhatsNew();
 }
 
-// ---------- The upgrade notice (R-UPG-7) ----------
+// ---------- The upgrade notice (R-UPG-8) ----------
 
 const WHATS_NEW_KEY = 'plexPoster.whatsNew';
-const WHATS_NEW_VERSION = '2.5.0';
+const WHATS_NEW_VERSION = '2.6.0';
 
 /**
- * Once per release: a configured display whose marker is not this release's value is an upgrade, so it is told what is new and pointed at the Poster art section
- * (through the normal PIN gate), which holds the one TMDB key for every server type (D224, D217 1). It is one toast for every configured display, whatever its sources:
- * a TMDB-only, a Jellyfin-only and an Emby-only household too, since TMDB needs no media server. An unconfigured display is a fresh install, not an upgrade, so it shows
- * nothing (D73); it gets the marker written all the same, as does every display, so the notice never shows again. The 2.4.3 notice and its Plex-only rule are retired.
- * Open settings scrolls the section as near the top of the view as the sheet allows, and the control that has focus ("Image to show", the section's first control) is
- * inside the visible part of the sheet (the rule of D197 1).
+ * Once per release: a configured display whose marker is not this release's value is an upgrade, so it is told what is new and pointed at the Frame & layout section
+ * (through the normal PIN gate), where the new frames are chosen. It is one toast for every configured display, whatever its sources. An unconfigured display is a
+ * fresh install, not an upgrade, so it shows nothing (D73); it gets the marker written all the same, as does every display, so the notice never shows again.
+ * Open settings scrolls the section to the top of the view, and the control that has focus (the Frame select, the section's first control) is inside the visible
+ * part of the sheet (the rule of D197 1).
  */
 function announceWhatsNew() {
   if (storage.getItem(WHATS_NEW_KEY) === WHATS_NEW_VERSION) return;
   storage.setItem(WHATS_NEW_KEY, WHATS_NEW_VERSION);
   if (!isConfigured(state.settings)) return;
-  toast("What's new in 2.5: TMDB can be a poster source with no media server, Poster art and Title as logo use TMDB's images, and Production house narrows the pool by studio.", {
+  toast("What's new in 2.6: five new frames that can change by day or week, captions on the marquee, poster transitions, On this day, a QR code to the title, and seasonal schedules.", {
     action: 'Open settings',
     onAction: async () => {
       await requestSettings(); // through the PIN gate; the sheet opens at its top
       if (!settingsUI.isOpen) return;
-      const section = document.getElementById('art-fieldset'); // Poster art
-      const target = section.querySelector('select[name="posterArt"]'); // "Image to show": always shown, the section's first control
-      // The section is put as near the top of the view as the sheet allows, and the focus goes to its first control, which sits directly under the section's heading:
-      // wherever the section's top is in view, so is that control, at every size and rotation (preset.spec checks 20 of them). No second scroll is needed (D197 1).
+      const section = document.getElementById('layout-fieldset'); // Frame & layout
+      // The section is put at the top of the view, and the focus goes to the Frame select, which sits directly under the section's heading: wherever the
+      // section's top is in view, so is that control, at every size and rotation (whats-new.spec checks 20 of them). No second scroll is needed (D197 1).
       section.scrollIntoView({ block: 'start' });
-      target.focus({ preventScroll: true });
+      section.querySelector('#frame-select').focus({ preventScroll: true });
     },
     ms: 20_000,
   });
