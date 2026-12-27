@@ -375,3 +375,28 @@ test('poster-shape: tall and wide serve 600 x 900 and 900 x 600 posters with the
   }
   assert.equal(await poster(), plain);
 });
+
+test('the Plex mock serves the 2.6 fields', async () => {
+  // A server of its own: earlier cases leave episodes, kinds and ratings behind on the shared one.
+  const own = await startMockPlex({ port: 0 });
+  const shared = base;
+  base = `http://127.0.0.1:${own.address().port}`;
+  try {
+    const items = [...(await all(1)), ...(await all(3))];
+    for (const m of items) assert.equal(m.addedAt, Date.UTC(2026, 0, 1, 12) / 1000 + Number(m.ratingKey) * 86400, m.title);
+    const velvet = items.find((m) => m.ratingKey === '3');
+    assert.equal(velvet.originallyAvailableAt, '1972-05-19');
+    assert.equal(typeof velvet.tagline, 'string');
+    assert.equal(velvet.Role.length, 4);
+    assert.ok(velvet.Role.every((r) => typeof r.tag === 'string'));
+    assert.ok(items.find((m) => m.ratingKey === '8').tagline === undefined && items.find((m) => m.ratingKey === '8').Role === undefined);
+    assert.equal((await post('/__mock/release?ratingKey=3&date=2030-01-02')).status, 200);
+    assert.equal((await post('/__mock/added?ratingKey=3&at=1900000000')).status, 200);
+    const changed = (await all(1)).find((m) => m.ratingKey === '3');
+    assert.deepEqual([changed.originallyAvailableAt, changed.addedAt], ['2030-01-02', 1900000000]);
+    assert.equal((await get('/library/metadata/3')).body.MediaContainer.Metadata[0].addedAt, 1900000000, 'every endpoint that lists the title');
+  } finally {
+    base = shared;
+    await new Promise((r) => own.close(r));
+  }
+});

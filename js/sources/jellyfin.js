@@ -12,12 +12,14 @@ import { allowedValues, exactRating } from '../ratings.js';
 import { ratingPasses, ratingValues } from '../selection.js';
 import { SUMMARY_MAX, trimSummary } from '../fill.js';
 import { toMs } from '../duration.js';
+import { titleFields } from '../poster-cache.js';
 import { SourceError } from './errors.js';
 import { buildUrl, timeoutSignal } from './http.js';
+import { tmdbPage } from './tmdb.js';
 
 export const CLIENT_NAME = 'Now Showing';
 const TICKS_PER_MS = 10_000; // RunTimeTicks and PositionTicks are 100 ns ticks (a (verify) row)
-const FIELDS = 'CustomRating,Overview,Genres,GenreItems,ProviderIds,Studios'; // not in a default item reply (a (verify) row)
+const FIELDS = 'CustomRating,Overview,Genres,GenreItems,ProviderIds,Studios,DateCreated,Taglines,People'; // not in a default item reply (a (verify) row)
 const QUICK_CONNECT_LIFE_S = 10 * 60; // Jellyfin's Quick Connect code lasts 10 minutes (D134)
 
 /** The `Authorization` header value: the client's identity, and the token once there is one. */
@@ -29,6 +31,9 @@ export function authHeader({ clientId = '', version = '', token = '' } = {}) {
 }
 
 const text = (v) => (typeof v === 'string' ? v.trim() : '');
+
+// On a poster: the mark of the client that gave it. A copy of the poster (a spread) keeps it; the offline cache does not store it.
+const GIVEN_BY = Symbol.for('now-showing.givenBy');
 
 /**
  * The rating that counts for an item (D141 1): its `CustomRating` when that is not empty, else its `OfficialRating`, else ''.
@@ -60,12 +65,38 @@ function tmdbOf(item) {
   return tmdbType && typeof id === 'string' && /^[0-9]+$/.test(id) ? { tmdbId: id, tmdbType } : {};
 }
 
+const ITEM_TYPES = { Movie: 'movie', Series: 'show', Episode: 'episode' };
+
+/** The title fields as Jellyfin and Emby name them. (verify) on real servers. */
+const mbTitleFields = (item) =>
+  titleFields({
+    releaseDate: typeof item.PremiereDate === 'string' ? item.PremiereDate.slice(0, 10) : '', // its first 10 characters: never through a Date
+    addedAt: Date.parse(item.DateCreated),
+    tagline: Array.isArray(item.Taglines) ? item.Taglines[0] : '',
+    cast: Array.isArray(item.People) ? item.People.filter((p) => p?.Type === 'Actor').map((p) => p.Name) : [],
+    criticScore: item.CriticRating,
+  });
+
+/** An episode's series: its id, and from the series item (when it was read) its TMDB id and scores. Never the episode's own. */
+function seriesFields(item, series) {
+  const seriesKey = text(item.SeriesId);
+  const tmdb = series?.ProviderIds?.Tmdb;
+  const audience = number(series?.CommunityRating);
+  const critic = titleFields({ criticScore: series?.CriticRating }).criticScore;
+  return {
+    ...(seriesKey ? { seriesKey } : {}),
+    ...(typeof tmdb === 'string' && /^[0-9]+$/.test(tmdb) ? { seriesTmdbId: tmdb } : {}),
+    ...(critic ? { seriesCriticScore: critic } : {}),
+    ...(audience > 0 && audience <= 10 ? { seriesAudienceRating: audience } : {}),
+  };
+}
+
 /**
  * A Jellyfin item as the poster the engine reads (the interface comment in js/sources/index.js). An episode shows its series: the
  * series' id, title and poster, with its own rating as `contentRating` (D75) and the series' rating, when the caller could read one
  * (`seriesRating`, a string), apart for the offline cache (D73); without one the poster says its rating is the episode's.
  */
-export function toPoster(item, source, { seriesRating } = {}) {
+export function toPoster(item, source, { seriesRating, series: seriesItem } = {}) {
   const isEpisode = item.Type === 'Episode';
   const own = ratingOf(item);
   const plays = number(item.UserData?.PlayCount);
@@ -89,6 +120,8 @@ export function toPoster(item, source, { seriesRating } = {}) {
     ...(studios.length ? { studios } : {}), // the studios the server stores for the title (usually one): a production-house selection is checked against them
     ...(plays ? { viewCount: Math.floor(plays) } : {}),
     ...(audience !== null ? { audienceRating: audience } : {}),
+    ...(Object.hasOwn(ITEM_TYPES, item.Type) ? { itemType: ITEM_TYPES[item.Type] } : {}),
+    ...(isEpisode ? seriesFields(item, seriesItem) : mbTitleFields(item)),
     ...tmdbOf(item),
     ...backdropOf(item),
   };
@@ -123,7 +156,7 @@ export function pickNowPlaying(sessions, { username = '', includeEpisodes = true
   const s = candidates[0];
   const paused = Boolean(s.PlayState?.IsPaused);
   return {
-    ...toPoster(s.NowPlayingItem, 'now-playing', { seriesRating: s.SeriesRating }),
+    ...toPoster(s.NowPlayingItem, 'now-playing', { seriesRating: s.SeriesRating, series: s.SeriesItem }),
     user: text(s.UserName),
     viewOffset: Math.round(toMs(s.PlayState?.PositionTicks) / TICKS_PER_MS),
     playerTitle: text(s.DeviceName),
@@ -178,6 +211,16 @@ export function createJellyfinClient({ serverUrl, token, clientId, version = '',
   return createMediaBrowserClient({ label: 'Jellyfin', serverUrl, token, headers: { Authorization: authHeader({ clientId, version, token }) }, publicHeaders: { Authorization: authHeader({ clientId, version }) }, fetchImpl, viewsPath: 'UserViews' });
 }
 
+/** The server's address as a link may hold it: no user name, password, query or fragment; null when it is not an http address. */
+function linkAddress(serverUrl) {
+  try {
+    const { protocol, origin, pathname } = new URL(serverUrl);
+    return protocol === 'http:' || protocol === 'https:' ? `${origin}${pathname.replace(/\/+$/, '')}` : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The adapter both servers share: the same paths, items and rating map (D134 3, D145). `label` names the server in messages, `headers`
  * carry its sign-in scheme, and `softSessions` makes a /Sessions failure other than a network error or a timeout mean "nothing playing"
@@ -193,11 +236,39 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
   };
   const movies = (list) => list.filter((m) => m.Type === 'Movie' && hasImage(m));
 
+  // A link that holds this server's address must be for a poster this client gave. Two servers can hold the same item id and picture
+  // path (Emby's ids are small numbers), so the mark is on the poster itself, and nothing is kept here.
+  const mine = Object.freeze({ label }); // this client's own: told from another's by which object it is
+  const give = (poster) => {
+    if (poster) poster[GIVEN_BY] = mine;
+    return poster;
+  };
+
+  /**
+   * The page of the poster's title (R-QR-1). Without `allowLan`, and always for a cached poster (nothing says which server it came from),
+   * it is themoviedb.org's, from the title's TMDB id (an episode's series') and never this server's address. Else it is this server's web app: an episode links its series and never itself. (verify) the two forms.
+   */
+  const titleLink = async (poster, { allowLan = false } = {}) => {
+    try {
+      const episode = poster?.itemType === 'episode';
+      if (!allowLan || poster?.source === 'cache') return episode ? tmdbPage('tv', poster.seriesTmdbId) : tmdbPage(poster?.tmdbType, poster?.tmdbId);
+      const id = episode ? poster.seriesKey : poster?.ratingKey;
+      const address = linkAddress(serverUrl);
+      const page = label === 'Emby' ? '/web/index.html#!/item?id=' : '/web/#/details?id=';
+      return id && address ? `${address}${page}${encodeURIComponent(id)}` : null;
+    } catch {
+      return null;
+    }
+  };
+  /** May this client's address go with this poster? Always when no address is allowed: then the link holds none. */
+  titleLink.gave = (poster, { allowLan = false } = {}) => !allowLan || poster?.[GIVEN_BY] === mine;
+
   /** The items with these ids, with the fields a poster needs. */
   const byIds = async (ids) => (ids.length ? items(await get('Items', { Ids: listParam(ids), Recursive: 'true', Fields: FIELDS })) : []);
 
   return {
     label,
+    titleLink,
 
     /** Server identity; succeeds only when the address and the token are good (the public info alone would not prove the token). */
     async identity() {
@@ -261,7 +332,7 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
         const read = found.get(s.NowPlayingItem.Id);
         const item = read ? { ...s.NowPlayingItem, ...read } : { ...s.NowPlayingItem, OfficialRating: '', CustomRating: '' };
         const series = item.Type === 'Episode' ? found.get(item.SeriesId) : null;
-        return { ...s, NowPlayingItem: item, ...(series ? { SeriesRating: ratingOf(series) } : {}) };
+        return { ...s, NowPlayingItem: item, ...(series ? { SeriesRating: ratingOf(series), SeriesItem: series } : {}) };
       });
     },
 
@@ -284,7 +355,7 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
         Limit: maxContentRating || ratings.length || houses.length ? Math.min(size * 3, 500) : size,
         Fields: FIELDS,
       });
-      return movies(items(reply)).map((m) => toPoster(m, 'random'));
+      return movies(items(reply)).map((m) => give(toPoster(m, 'random')));
     },
 
     /** The movies of one collection (a BoxSet) or playlist: best scored first, at most `size` (3x under a limit or a rating subset). Only Movie items count (D141 7). */
@@ -295,7 +366,7 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
         .filter((m) => !(unwatchedOnly && watched(m)) && ratingPasses(maxContentRating, ratings, ratingOf(m)))
         .sort((a, b) => (number(b.CommunityRating) ?? 0) - (number(a.CommunityRating) ?? 0))
         .slice(0, maxContentRating || ratings.length ? Math.min(size * 3, 500) : size)
-        .map((m) => toPoster(m, 'random'));
+        .map((m) => give(toPoster(m, 'random')));
       posters.listed = all.filter((m) => typeof m.Id === 'string').map((m) => m.Id);
       return posters;
     },
@@ -329,7 +400,7 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
     async item(id) {
       const m = (await byIds([id]))[0];
       if (!m || (m.Type === 'Movie' && !hasImage(m))) throw new SourceError('That library item no longer exists.', { kind: 'http', status: 404 });
-      return toPoster(m, 'static');
+      return give(toPoster(m, 'static'));
     },
 
     /** Several items in ONE request; ids the server does not return are absent. No ids: no request. */
@@ -338,7 +409,7 @@ export function createMediaBrowserClient({ label, serverUrl, token, headers, pub
     },
 
     nowPlaying(sessions, { username = '', includeEpisodes = true } = {}) {
-      return pickNowPlaying(sessions, { username, includeEpisodes });
+      return give(pickNowPlaying(sessions, { username, includeEpisodes }));
     },
 
     /** A resized poster; the token is the `api_key` query, as an <img> cannot send a header. */

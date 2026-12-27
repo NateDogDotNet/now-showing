@@ -7,9 +7,13 @@
 // Fail closed (D5, D101 ruling 6, D117 5): a clock that is not set, an unreadable slot or an unreadable schedule gives the
 // strictest limit, never "no limit"; a slot that names a profile that does not exist is read like an unreadable slot: G (D120 2). Nothing here reads the clock or the
 // DOM; callers pass `date`.
+//
+// Seasons (R-SEAS-1, js/seasons.js) lie over all of this and only tighten: the limit in force is the stricter of the slots' answer and of
+// every season profile of the day. With the household toggle off no season sets a limit either.
 
 import { LIMITS } from './ratings.js';
 import { isPlausibleClock, parseHHMM } from './schedule.js';
+import { cleanSeasons, seasonInForce, seasonLimit, seasonNowPlaying, seasonProfileLimit, seasonsInForce } from './seasons.js';
 
 /** The strictest limit: what every fail-closed case returns. */
 export const STRICTEST = LIMITS[0];
@@ -120,15 +124,16 @@ const slotGives = (settings, slot) => {
  * - Fail closed (D5): a clock that is not set gives the strictest of the base limit and every slot (a missing profile counts as G),
  *   and, when any slot names a profile, every profile. The slot is then null.
  * - Base limit '' (the household toggle off): the limit is '' and no slot is in force: slots and profiles are kept, not applied (D120 4).
+ * - Seasons (R-SEAS-1): the limit is the stricter of the above and of `seasonLimit`; the slot stays as above.
  * - Settings that are not an object: the strictest limit.
  */
-export function slotInForce(settings, date) {
+export function slotInForce(settings, date, seasons) {
   if (!settings || typeof settings !== 'object') return { limit: STRICTEST, slot: null };
   const base = settings.maxContentRating ?? NO_LIMIT;
+  if (base === NO_LIMIT) return { limit: NO_LIMIT, slot: null };
   const slots = sanitizeSlots(settings.limitSlots);
-  if (slots.length === 0) return { limit: base, slot: null };
-  const found = locate(settings, base, slots, date);
-  return base === NO_LIMIT ? { limit: NO_LIMIT, slot: null } : found;
+  const found = slots.length === 0 ? { limit: base, slot: null } : locate(settings, base, slots, date);
+  return { limit: strictest(found.limit, seasonLimit(settings, date, seasons)), slot: found.slot };
 }
 
 function locate(settings, base, slots, date) {
@@ -173,10 +178,10 @@ function locate(settings, base, slots, date) {
  * no limit, whatever the slots say (saved slots are kept, not applied); an absent or null `maxContentRating` is read as the
  * settings default, ''. Otherwise it is `slotInForce(...).limit`.
  */
-export function limitInForce(settings, date) {
+export function limitInForce(settings, date, seasons) {
   if (!settings || typeof settings !== 'object') return STRICTEST;
   if ((settings.maxContentRating ?? NO_LIMIT) === NO_LIMIT) return NO_LIMIT;
-  return slotInForce(settings, date).limit;
+  return slotInForce(settings, date, seasons).limit;
 }
 
 /** The profile the slot in force names, or null (none, missing, or the household toggle off: D120 4). */
@@ -203,16 +208,19 @@ export const hasMissingProfile = (settings, date) => {
  * at which the limit in force, or the profile in force, differs, within the coming 8 days, or null (it does not change; also a clock
  * that is not set). `until` is always after `date`: in the repeated hour of a fall-back change a start that already passed in the
  * hour's first pass is not named.
+ * With a season that names a profile, the first and last day of such a season count too, as far as a year and more ahead.
  */
 export function nextLimitChange(settings, date) {
-  const limit = limitInForce(settings, date);
-  const profile = slotInForce(settings, date).slot?.profile ?? null;
+  const seasons = cleanSeasons(settings?.seasons); // cleaned once, for every day and time looked at below
+  const limit = limitInForce(settings, date, seasons);
+  const profile = slotInForce(settings, date, seasons).slot?.profile ?? null;
   const slots = settings && typeof settings === 'object' ? sanitizeSlots(settings.limitSlots) : [];
-  if (slots.length === 0 || !isPlausibleClock(date)) return { limit, until: null };
+  const seasoned = seasons.some((s) => s.profile !== undefined);
+  if ((slots.length === 0 && !seasoned) || !isPlausibleClock(date)) return { limit, until: null };
   // Midnight is a candidate too: a carried-over slot ends there when the new day is not in its set.
   const starts = [...new Set([0, ...slots.map((s) => parseHHMM(s.start))])].sort((a, b) => a - b);
   const minute = date.getHours() * 60 + date.getMinutes();
-  for (let day = 0; day <= DAYS.length; day++) {
+  for (const day of daysToLook(settings, date, seasoned ? seasons : null)) {
     for (const start of starts) {
       if (day === 0 && start <= minute) continue;
       let at = new Date(date.getFullYear(), date.getMonth(), date.getDate() + day, Math.floor(start / 60), start % 60);
@@ -225,19 +233,53 @@ export function nextLimitChange(settings, date) {
         at = new Date(t);
       }
       if (at.getTime() <= date.getTime()) continue; // already past: the repeated hour of a fall-back change (D106 2)
-      if (limitInForce(settings, at) !== limit || (slotInForce(settings, at).slot?.profile ?? null) !== profile) return { limit, until: at };
+      if (limitInForce(settings, at, seasons) !== limit || (slotInForce(settings, at, seasons).slot?.profile ?? null) !== profile) return { limit, until: at };
     }
   }
   return { limit, until: null };
 }
 
+/** How far ahead the seasons' first and last days are looked for: past a whole year. */
+const SEASON_DAYS_AHEAD = 370;
+
+/**
+ * The days from today (0) on which the next change is looked for: the coming week, which shows every slot, and, after each day on which
+ * the seasons that name a profile are not those of the day before, a week from that day.
+ */
+function daysToLook(settings, date, seasons) {
+  const days = new Set();
+  const week = (from) => {
+    for (let day = from; day <= from + DAYS.length; day++) days.add(day);
+  };
+  week(0);
+  if (seasons) {
+    const holding = (day) => seasonsInForce(settings, new Date(date.getFullYear(), date.getMonth(), date.getDate() + day, 12), seasons).filter((s) => s.profile !== undefined).map((s) => s.id).join('\n');
+    let before = holding(0);
+    for (let day = 1; day <= SEASON_DAYS_AHEAD; day++) {
+      const now = holding(day);
+      if (now !== before) week(day);
+      before = now;
+    }
+  }
+  return [...days].sort((a, b) => a - b);
+}
+
 /** How a limit is written for a person: "No limit" or the rating. */
 export const limitLabel = (limit) => (limit === NO_LIMIT ? 'No limit' : limit);
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** The season to name beside `limit`: when the seasons change the limit, the first in the list whose profile gives it; else null. */
+function seasonThatSets(settings, date, limit) {
+  if (limitInForce({ ...settings, seasons: [] }, date) === limit) return null;
+  return seasonsInForce(settings, date).find((s) => s.profile !== undefined && seasonProfileLimit(settings, s) === limit) ?? null;
+}
 
 /**
  * The one line the slot editor shows: the limit in force now and until when, for the settings it is given (the saved ones).
  * `until` is a time of day today, "tomorrow HH:MM", a weekday and time, or "next <weekday> HH:MM" when it is a week away. A slot in
- * force that names a profile says so: "G (Kids profile)".
+ * force that names a profile says so: "G (Kids profile)". A season that changes the limit is named instead: "G (Halloween season)". An
+ * end more than a week away is written as a date: "1 Nov 00:00".
  */
 export function describeLimitNow(settings, date) {
   const base = settings?.maxContentRating ?? NO_LIMIT;
@@ -246,7 +288,8 @@ export function describeLimitNow(settings, date) {
     const kept = slots.length > 0 ? (slots.some((slot) => slot.profile !== undefined) ? ' (the slots and profiles are kept, not applied)' : ' (the slots are kept, not applied)') : '';
     return `No limit applies: the household limit is off${kept}.`;
   }
-  if (!isPlausibleClock(date) && settings && typeof settings === 'object' && slots.length > 0) {
+  const seasoned = settings && typeof settings === 'object' && cleanSeasons(settings.seasons).some((s) => s.profile !== undefined);
+  if (!isPlausibleClock(date) && settings && typeof settings === 'object' && (slots.length > 0 || seasoned)) {
     return `The clock is not set, so the strictest limit applies: ${limitLabel(limitInForce(settings, date))}.`;
   }
   if (slots.length > 0 && settings && typeof settings === 'object' && hasMissingProfile(settings, date)) {
@@ -254,18 +297,21 @@ export function describeLimitNow(settings, date) {
   }
   const { limit, until } = nextLimitChange(settings, date);
   const profile = profileInForce(settings, date);
-  const what = `${limitLabel(limit)}${profile ? ` (${profile.name} profile)` : ''}`;
+  const season = seasonThatSets(settings, date, limit);
+  const what = `${limitLabel(limit)}${season ? ` (${season.name} season)` : profile ? ` (${profile.name} profile)` : ''}`;
   if (!until) return `In force now: ${what}${slots.length > 0 ? ' all day' : ''}.`;
   const hhmm = `${String(until.getHours()).padStart(2, '0')}:${String(until.getMinutes()).padStart(2, '0')}`;
   const days = Math.round((new Date(until.getFullYear(), until.getMonth(), until.getDate()) - new Date(date.getFullYear(), date.getMonth(), date.getDate())) / 86400_000);
   const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][until.getDay()];
-  const when = days === 0 ? hhmm : days === 1 ? `tomorrow ${hhmm}` : days >= 7 ? `next ${weekday} ${hhmm}` : `${weekday} ${hhmm}`;
+  const when = days === 0 ? hhmm : days === 1 ? `tomorrow ${hhmm}` : days > 7 ? `${until.getDate()} ${MONTHS[until.getMonth()]} ${hhmm}` : days === 7 ? `next ${weekday} ${hhmm}` : `${weekday} ${hhmm}`;
   return `In force now: ${what} until ${when}.`;
 }
 
 /**
- * Notices a change of what the schedule puts in force: the limit, or the profile (a profile change can leave the limit as it was). One
- * reading of the settings and the clock serves a whole check.
+ * Notices a change of what the schedule puts in force: the limit, the profile (a profile change can leave the limit as it was), the
+ * season that gives the frame and the selection (one with only a frame or a collection changes neither) or the seasons' now-playing rule
+ * (a season can switch it on while the rest stays, D260 1). One reading of the settings and
+ * the clock serves a whole check.
  * `check()` is called often (a timer, a return to the tab); it calls `onChange(next, previous)` (the limits) once when either differs
  * from the last one seen. `sync()` adopts the current state without calling (a Save has already dealt with it).
  */
@@ -273,13 +319,15 @@ export function createLimitWatch({ getSettings, now = () => new Date(), onChange
   const read = () => {
     const settings = getSettings();
     const date = now();
-    return { limit: limitInForce(settings, date), profile: slotInForce(settings, date).slot?.profile ?? null };
+    const limit = limitInForce(settings, date);
+    const rule = limit !== NO_LIMIT && seasonNowPlaying(settings, date);
+    return { limit, rule, profile: slotInForce(settings, date).slot?.profile ?? null, season: seasonInForce(settings, date)?.id ?? null };
   };
   let last = read();
   return {
     check() {
       const next = read();
-      if (next.limit === last.limit && next.profile === last.profile) return;
+      if (next.limit === last.limit && next.profile === last.profile && next.season === last.season && next.rule === last.rule) return;
       const previous = last;
       last = next;
       onChange(next.limit, previous.limit);

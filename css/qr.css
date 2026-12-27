@@ -1,0 +1,8 @@
+/* qr (2.6): filled by its own phase. Linked after app.css, in the order captions, info-caption, transitions, qr. */
+
+/* The code of the poster on screen (js/qr.js places it inside the poster box). Its colours are in the drawing itself. */
+#qr {
+  position: absolute;
+  line-height: 0;
+  pointer-events: none;
+}

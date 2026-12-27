@@ -340,6 +340,7 @@ export async function startMockTmdb({ port = 0, host = '127.0.0.1' } = {}) {
       const append = (q.get('append_to_response') || '').split(',');
       return send(200, {
         ...rest,
+        tagline: `${t.title}: one night only.`, // a details reply carries it, a list result does not
         genres: names,
         production_companies: COMPANIES.filter((c) => c.id === t.company),
         ...(append.includes('release_dates') && t.kind === 'movie' ? { release_dates: { results: empty ? [] : t.releases } } : {}),

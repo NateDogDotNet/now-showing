@@ -7,6 +7,7 @@ import { allowedValues } from '../ratings.js';
 import { ratingPasses, ratingValues } from '../selection.js';
 import { SUMMARY_MAX, trimSummary } from '../fill.js';
 import { toMs } from '../duration.js';
+import { titleFields } from '../poster-cache.js';
 import { PLAYER_ID_MAX } from '../settings.js';
 import { SourceError } from './errors.js';
 import { buildUrl, timeoutSignal } from './http.js';
@@ -33,6 +34,7 @@ export function xmlToContainer(doc) {
       if (['User', 'Player', 'Session'].includes(sub.nodeName)) obj[sub.nodeName] = attrs(sub);
       // The genre tags are a list, as in JSON (R-SEL-1): a genre selection reads them from the reply.
       else if (sub.nodeName === 'Genre') (obj.Genre ||= []).push(attrs(sub));
+      else if (sub.nodeName === 'Role') (obj.Role ||= []).push(attrs(sub)); // the cast, as in JSON
     }
     // JSON puts library sections under Directory and items under Metadata; show
     // libraries return <Directory> items too, so list Directory elements in both.
@@ -118,6 +120,16 @@ function tmdbOf(m) {
   return tmdbType ? { tmdbId: [...ids][0], tmdbType } : {};
 }
 
+/** The title fields as Plex names them; `addedAt` is in seconds and `rating` out of 10. (verify) on a real server. */
+const plexTitleFields = (m) =>
+  titleFields({
+    releaseDate: m.originallyAvailableAt,
+    addedAt: Number(m.addedAt) * 1000,
+    tagline: m.tagline,
+    cast: Array.isArray(m.Role) ? m.Role.map((r) => r?.tag) : [],
+    criticScore: Number(m.rating) * 10,
+  });
+
 /** Normalised poster descriptor used throughout the app. */
 export function toPoster(m, source) {
   const isEpisode = m.type === 'episode';
@@ -153,6 +165,9 @@ export function toPoster(m, source) {
     ...(audienceRating !== null ? { audienceRating } : {}),
     ...(rating !== null ? { rating } : {}),
     ...playable,
+    ...(['movie', 'show', 'episode'].includes(m.type) ? { itemType: m.type } : {}), // not `kind`: a cached poster must not offer Play now
+    // An episode shows its series' poster: it names its series (never by its own key) and carries none of the title's own fields.
+    ...(isEpisode ? (m.grandparentRatingKey ? { seriesKey: String(m.grandparentRatingKey) } : {}) : plexTitleFields(m)),
     ...tmdbOf(m), // tmdbId and tmdbType, only when the server names exactly one TMDB id
     ...backdropOf(m), // the title's background art (R-FILL-3, D232), only when the server names it
   };
@@ -209,11 +224,49 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
    * The server's own identifier, which the play command carries (`GET /`, an error of kind 'parse' when the server does not say who it is). Read by the caller before
    * it makes its last check and calls `play`.
    */
-  const machineIdentifier = async () => {
-    const { machineIdentifier: id } = await identity();
-    if (!id) throw new SourceError('The server did not say who it is.', { kind: 'parse' });
-    return id;
+  let reading = null; // the identifier read under way: callers that ask while it is (the poster's own field, its code) share it
+  let known = ''; // the last one read
+  /**
+   * `spare` (the poster's field and its code, which ask at every poster): an identifier already read answers. A failed read is
+   * kept for nobody, so the next caller asks again (D257). Play now does not set it.
+   */
+  const machineIdentifier = ({ spare = false } = {}) => {
+    if (spare && known) return Promise.resolve(known);
+    reading ??= identity()
+      .then(({ machineIdentifier: id }) => {
+        if (!id) throw new SourceError('The server did not say who it is.', { kind: 'parse' });
+        return (known = id);
+      })
+      .finally(() => (reading = null));
+    return reading;
   };
+
+  // The thumbs of the posters this client has given: what says that a poster on screen is this server's own (D252).
+  const handed = new Set();
+  const give = (poster) => {
+    if (poster) handed.add(poster.thumb);
+    return poster;
+  };
+
+  /**
+   * The page of the poster's title in the Plex web app (R-QR-1), which names this server by its identifier: the poster's own, else the one the
+   * server gives (a cached poster waits for no request). An episode links its series and never itself; a title of no known type may be one. (verify)
+   */
+  const linkKey = (poster) => (poster?.itemType === 'episode' ? poster.seriesKey : poster?.itemType === 'movie' || poster?.itemType === 'show' ? poster.ratingKey : '');
+  const titleLink = async (poster) => {
+    try {
+      const key = linkKey(poster);
+      if (!key) return null;
+      const ident = poster.serverIdent || (poster.source === 'cache' ? '' : await machineIdentifier({ spare: true }));
+      return ident ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(ident)}/details?key=${encodeURIComponent(`/library/metadata/${key}`)}` : null;
+    } catch {
+      return null;
+    }
+  };
+  /** Was this poster given by this client? A link for a poster without an identifier asks this server, so it must be this server's. */
+  titleLink.gave = (poster) => handed.has(poster?.thumb);
+  /** Does this poster's link need the identifier read from this server? Then a null link may come later. */
+  titleLink.wantsIdent = (poster) => Boolean(linkKey(poster)) && !poster.serverIdent && poster.source !== 'cache';
 
   /**
    * Asks THIS server to play an item on a player (R-PLAY-1, D181 3, D191 8): `GET /player/playback/playMedia`, the call the server forwards to the
@@ -372,6 +425,7 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
     savedPosition,
     machineIdentifier,
     play,
+    titleLink,
 
     /** The server's name as the user reads it: every sentence that names the server uses this. */
     label: 'Plex',
@@ -435,7 +489,7 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
         'X-Plex-Container-Start': 0,
         'X-Plex-Container-Size': maxContentRating || ratings.length || houses.length ? Math.min(size * 3, 500) : size,
       });
-      return (c.Metadata || []).filter((m) => m.thumb).map((m) => toPoster(m, 'random'));
+      return (c.Metadata || []).filter((m) => m.thumb).map((m) => give(toPoster(m, 'random')));
     },
 
     /**
@@ -451,7 +505,7 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
         .filter((m) => m.thumb && (!m.type || m.type === 'movie') && !(unwatchedOnly && Number(m.viewCount) > 0) && ratingPasses(maxContentRating, ratings, typeof m.contentRating === 'string' ? m.contentRating : ''))
         .sort((a, b) => (Number(b.rating) || 0) - (Number(a.rating) || 0))
         .slice(0, maxContentRating || ratings.length ? Math.min(size * 3, 500) : size) // the limit and the rating subset shrink it later, as for a library
-        .map((m) => toPoster(m, 'random'));
+        .map((m) => give(toPoster(m, 'random')));
       // `listed`: every rating key the reply held, whatever the filters dropped, so the offline cache can tell which entries left the list.
       posters.listed = all.filter((m) => m.ratingKey !== undefined && m.ratingKey !== null).map((m) => String(m.ratingKey));
       return posters;
@@ -488,7 +542,7 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
       const c = await get(`/library/metadata/${encodeURIComponent(ratingKey)}`, { includeGuids: 1 });
       const m = (c.Metadata || [])[0];
       if (!m) throw new SourceError('That library item no longer exists.', { kind: 'http', status: 404 });
-      return toPoster(m, 'static');
+      return give(toPoster(m, 'static'));
     },
 
     /**
@@ -503,7 +557,7 @@ export function createPlexClient({ serverUrl, token, clientId, fetchImpl = (...a
 
     /** The session poster to show from the `sessions()` list, or null (see `pickNowPlaying`); `username` and `includeEpisodes` come from the settings. */
     nowPlaying(sessions, { username = '', includeEpisodes = true } = {}) {
-      return pickNowPlaying(sessions, { username, includeEpisodes });
+      return give(pickNowPlaying(sessions, { username, includeEpisodes }));
     },
 
     /** A resized poster via the Plex photo transcoder — far lighter than the original artwork. */

@@ -1,0 +1,30 @@
+/* transitions (2.6, R-TRANS-1). Linked after app.css, in the order captions, info-caption, transitions, qr.
+   Every style is a CSS transition, so nothing is left behind at rest and the fade watch of display.js sees each one. `--fade-ms` and `--fade-easing`
+   are the length and easing of the change under way; `--tr-x` and `--tr-y` (display.js, on the box) are the way the posters move, in the stage's
+   own directions. The cross-fade and the cut use app.css alone. display.js adds `tr-in` or `tr-out` and `tr-<style>` for the change only. */
+
+/* Where the incoming poster starts, set while it waits unseen (no transition), taken off in the task of the change. */
+.poster-layer.from-slide, .poster-layer.from-push { transform: translate(calc(-1 * var(--tr-x)), calc(-1 * var(--tr-y))); }
+.poster-layer.from-zoom { transform: scale(1.08); }
+
+/* A poster the limit cut as it left (`.cut`, only ever on a layer that is not coming in) takes none of the leaving ones: app.css hides it with
+   no transition. A blocked screen needs no rule here: app.css makes its layers invisible whatever they do. */
+/* Fade through black: each half of the length runs the whole easing. */
+.poster-layer.tr-fadeblack.tr-out:not(.cut) { transition: opacity calc(var(--fade-ms) / 2) var(--fade-easing); }
+.poster-layer.tr-fadeblack.tr-in { transition: opacity calc(var(--fade-ms) / 2) var(--fade-easing) calc(var(--fade-ms) / 2); }
+
+/* Slide: the outgoing poster stays and fades (app.css), the incoming one moves in over it at full strength. The outgoing one is put under, and
+   neither is raised: what else is in the box (title card, player label, progress) stays on top. The clip-path of a moving style (display.js)
+   makes the box a stacking context, so "under" still means over the box's own background. */
+.poster-layer.tr-slide.tr-out { z-index: -1; }
+.poster-layer.tr-slide.tr-in { transition: transform var(--fade-ms) var(--fade-easing); }
+
+/* Push: both at full strength, the outgoing one leaving by one box as the incoming one arrives. */
+.poster-layer.tr-push.tr-out:not(.cut) { opacity: 1; transform: translate(var(--tr-x), var(--tr-y)); transition: transform var(--fade-ms) var(--fade-easing); }
+.poster-layer.tr-push.tr-in { transition: transform var(--fade-ms) var(--fade-easing); }
+
+/* Zoom: the cross-fade, the incoming one settling from 1.08. */
+.poster-layer.tr-zoom.tr-in { transition: opacity var(--fade-ms) var(--fade-easing), transform var(--fade-ms) var(--fade-easing); }
+
+/* While display.js puts a layer at rest: its classes come off with no transition. */
+.poster-layer.still { transition: none !important; }

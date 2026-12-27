@@ -1,0 +1,23 @@
+/* captions (2.6): the lettering on the marquee's sign. js/captions.js sets the box, the plate, the ink, the font and the size from the frame in
+   use. Linked after app.css, in the order captions, info-caption, transitions, qr. */
+#caption {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+/* One line of sign capitals. `lining-nums` keeps a year as tall as the letters in Georgia; the padding balances the space after the last letter.
+   The capitals are css, so the words stay as they were written (a player's name among them). */
+#caption > span {
+  padding-left: 0.04em;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: lining-nums;
+}

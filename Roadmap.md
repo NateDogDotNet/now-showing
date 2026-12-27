@@ -260,25 +260,39 @@ The loose ends of 2.5.2 and of runs 11 and 12 (run 15, D241, D242). There is no 
 - **Version**: 2.5.3 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice stays at 2.5.0.
 - **Not confirmed (verify)**: the fades on a real slow device (row V1-N14 of `docs/validation/real-server-extended.md`).
 
+## ✅ Done in 2.6 (on the branch `2.6.0`, not yet on `main`)
+
+The marquee (run 15, D241, D247 to D260). There is no pull request, tag or GitHub release (D13, D79). It is tested against mock servers only, so every new server field, link form and screen or phone check is a **(verify)** row (section O of `docs/validation/real-server-extended.md`).
+
+- **Frame styles and rotation (R-FRM-5, R-FRM-6)**: five new frames (Art Deco, Modern Minimal, Retro Neon, Drive-In and Gallery Mat, which has large bright areas), and a frame that changes every day or every week among the ones ticked. `assets/frames/LICENSES.md` records who drew the five new frames; for the three marquees the source and licence are "not recorded".
+- **Marquee captions (R-CAP-1, D254)**: NOW SHOWING, NOW PLAYING (with the player's name if wanted) or COMING SOON on the frame, and a frame of its own for what is playing or coming soon.
+- **Line under the poster (R-CAP-2, D256)**: a tagline, the cast or a score at the foot of the poster window.
+- **Poster transitions (R-TRANS-1, D253)**: cross-fade, cut, fade through black, slide, push, zoom or a random mix, with a length, an easing and a direction. The frame never moves.
+- **On this day (R-DAY-1, D259)**: titles released on today's date get a turn, and the caption says why.
+- **QR code to the title (R-QR-1, D252, D255, D257)**: a small code on the poster that opens the title on a phone. It never holds a token.
+- **Seasonal schedules (R-SEAS-1, D258, D260)**: a collection or playlist, a profile or a frame from one day to another, every year. A season can only make the limit stricter.
+- **Version**: 2.6.0 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice moves to 2.6 (R-UPG-8) and is shown once to every configured display.
+- **Not confirmed (verify)**: the rows V1-O01 to V1-O15 of `docs/validation/real-server-extended.md`: the new server fields, the links on a phone, a code read from a screen, the transitions on a Pi, the frames on a real screen and a season's first midnight.
+
 ## 🧭 Suggested order
 
 Ordered by what each item needs first, not by size (D53). Each entry below also states its own place.
 
 1. **2.1.x:** done (2.1.1), including the `js/main.js` split that the source-adapter work needed first.
 2. **2.2:** done: drag-and-nudge positioning, the landscape fill and the gap fill (2.2.0), and the point releases 2.2.1 to 2.2.3 (polish, and the controls on mouse, keyboard and TV remote), all on `main`.
-3. **2.3:** done, on `main`: the rating schedule, poster selection (Step 1), weighting and no repeats, and viewer profiles, with the "What's new in 2.3" notice. What the 2.2 plan listed after these ("On this day", the playlist and Find a poster, frame and marquee styles with the captions, poster transitions, touch gestures and theme music) was not part of 2.3 and is still ahead, with no release number yet.
+3. **2.3:** done, on `main`: the rating schedule, poster selection (Step 1), weighting and no repeats, and viewer profiles, with the "What's new in 2.3" notice. What the 2.2 plan listed after these ("On this day", the playlist and Find a poster, frame and marquee styles with the captions, poster transitions, touch gestures and theme music) was not part of 2.3. "On this day", the frame and marquee styles, the captions and the poster transitions shipped in 2.6 (see "Done in 2.6"); the playlist and Find a poster, touch gestures and theme music are still ahead, with no release number yet.
 4. **2.4:** done, on `main`: the source-adapter refactor with Plex as the first adapter, then Jellyfin and Emby, each mapping its own ratings for the household limit and failing closed. Multiple servers in poster selection did not ship in 2.4; it shipped in 2.4.1 (see "Done in 2.4.1"). Play now, the movie-night countdown, birthday and occasion mode, and the Picture frame sources (Plex Photos first, then a folder and Immich, then museum art) did not ship in 2.4. Play now on a Plex player shipped in 2.4.3 (on `main`; see "Done in 2.4.3"); the movie-night countdown, birthday and occasion mode, the Picture frame sources, and Play now on Jellyfin and Emby are still ahead, for a later 2.4.x run (D134 1).
-5. **2.5:** done, on `main`: the no-server mode as a TMDB adapter, with the household limit read from TMDB's US certification and no now-playing, and with Poster art, Title as logo and the filter on any production house (see "Done in 2.5"). Coming Soon for titles not in the library comes after 2.5.
+5. **2.5:** done, on `main`: the no-server mode as a TMDB adapter, with the household limit read from TMDB's US certification and no now-playing, and with Poster art, Title as logo and the filter on any production house (see "Done in 2.5"). Coming Soon for titles not in the library comes in 2.9.0 (see its entry below).
 6. **3.0:** Browse first mode (with the Browse button in poster mode), the main-screen choice (Posters, Browse first, Picture frame, Home controls) and Home controls. It is built from Find a poster, the gestures and Play now, so it comes after them.
 7. **Later:** the rest of the Ideas. Multiple displays comes last among the large features, lowest risk first (Change together and Mirror, then Chain, then Controller), because Controller opens the largest attack surface. It needs the source adapters' item IDs first (the `js/main.js` split is done in 2.1.1).
 
 ## ⏭ Next
 
-2.2.0 to 2.5.2 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above). 2.5.3 is on its branch, not yet on `main` (see "Done in 2.5.3"), and run 15 (D241) goes on with 2.6.0 and later. The next feature follows the suggested order:
+2.2.0 to 2.5.2 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above). 2.5.3 and 2.6.0 are on their branches, not yet on `main` (see "Done in 2.5.3" and "Done in 2.6"), and run 15 (D241) goes on with later versions. The next feature follows the suggested order:
 
 1. **3.0, Browse first mode** (see the suggested order above), or one of the 2.4.x items listed below as still ahead, whichever the owner picks.
 
-Still ahead: for a later 2.4.x run (D134 1), the movie-night countdown, birthday and occasion mode, the Picture frame sources, and Play now on Jellyfin and Emby and "Here" (D181 1); with no release number, "On this day", the playlist with Find a poster, frame and marquee styles with the captions, poster transitions, touch gestures and theme music.
+Still ahead: for a later 2.4.x run (D134 1), the movie-night countdown, birthday and occasion mode, the Picture frame sources, and Play now on Jellyfin and Emby and "Here" (D181 1); with no release number, the playlist with Find a poster, touch gestures and theme music; and for 2.9.0, Coming Soon for titles not in the library.
 
 - **Optional:** "Validate on a Raspberry Pi", whenever a Pi is at hand (D79), and the Jellyfin and Emby rows (sections I and J of `docs/validation/real-server-extended.md`), the multiple-servers rows (section K) and the Play now rows (section L) on real servers and players.
 - **Not decided:** whether 2.4.1, 2.4.2 or 2.4.3 is tagged or released. All three were merged to `main` (D170, D180, D198), as 2.4.0 was (D155).
@@ -332,7 +346,7 @@ Time slots, each with its own household limit, for example G from 06:00 when the
 
 - **How:** optionally per weekday, set in Settings next to the household limit, and the library or collection allowed can change per slot too. It reuses what 2.1 ships: the schedule helpers that sleep and night dim use (`js/schedule.js`: `inWindow`, `msUntilNext`) and the content filter that already holds random, cached and now-playing posters to one limit.
 - **Constraints:** it fails closed, as the 2.1 limit does: when the clock is not plausible (`isPlausibleClock`) it gives the strictest limit the household has set (the base limit and every slot, and, when any slot names a profile, every profile), and an unreadable schedule gives G all day. At a slot change to a stricter limit, a poster above it leaves the screen at once instead of at the next rotation, and the offline cache is filtered by the slot in force. Unrated titles stay hidden in any slot that sets a limit, so "R or above" means a slot with no limit. Changing the schedule asks for the PIN.
-- **Order:** first of the 2.3 features (done), since it was small and needed nothing new. The "Seasonal schedules" idea shares its schedule editor and follows it.
+- **Order:** first of the 2.3 features (done), since it was small and needed nothing new. Seasonal schedules shipped in 2.6 (see "Done in 2.6"), beside the schedule in Settings > Household.
 
 ### Viewer profiles
 Shipped in 2.3 with a limit, the now-playing rule, a selection, weighting and a frame (see "Done in 2.3"); what follows is the original idea. Still open: music and captions in a profile, a production house list per profile (2.5 keeps one household-wide list, D214 3), and following the Plex Home user of the session now playing.
@@ -358,32 +372,18 @@ Shipped in 2.3 (see "Done in 2.3"); what follows is the original idea.
 
 Weight the pool toward unwatched or highly rated titles, and keep a no-repeat window (for example 3 days) remembered across reloads (D64). Order: with Poster selection (same pool request); done in 2.3.
 
-### On this day
-Titles from the user's own libraries released on today's date, or round-number anniversaries (D64). Uses the server's release dates, a (verify) field. Order: no release yet.
+### Coming Soon for titles not in the library
+The marquee captions shipped in 2.6 (see "Done in 2.6"): Coming Soon is said of a title with a release date still to come, or one added in the last days. Still open: films that no configured source has yet (D54).
 
-### Marquee captions: Now Showing, Now Playing, Coming Soon
-One marquee caption feature with three captions (D54). It absorbs the earlier ideas "Now showing theatre mode", "Coming soon mode" and "Frame per poster source" and keeps their names here.
+- **How:** from TMDB (or a Radarr or Sonarr calendar), for example one "Coming Soon" poster in every ten beside the main source.
+- **Constraints:** it obeys the household content limit like every poster.
+- **Order:** 2.9.0.
 
-- **How:** a caption on the marquee frame says **Now Showing** for a poster from the library, **Now Playing** while something plays (optionally "in the Living Room"), and **Coming Soon** for a title that is not watchable yet. Frame per poster source also lets the frame follow where the poster comes from (now playing, random, or a title that is not in the library yet), including new "Coming Attractions" artwork.
-- **Constraints:** the captions follow the household content limit like every poster. The caption artwork (the "Coming Attractions" frame) is the owner's to supply; until then the caption is drawn as text. It stays inert for a title not in the library until the TMDB source exists.
-- **Order:** the marquee with Now Showing and Now Playing, plus Coming Soon fed by the server's recently added titles, needs no new source and has no release yet. Coming Soon for titles not in the library at all needs the TMDB adapter (or a Radarr/Sonarr calendar) and comes after 2.5.
+### "Coming Attractions" artwork
+A frame of its own for a title that is not watchable yet (D54). Until it exists the words COMING SOON are drawn as text, and the household can pick any built-in frame for a title coming soon.
 
-### Info captions
-An optional caption style with the tagline, top-billed cast or a critic score badge (D64). It obeys the caption layout of the marquee captions and the poster transitions, and stays inside the poster window. Order: no release yet, with the marquee captions.
-
-### Frame and marquee styles
-Several built-in styles of clearly different looks, in addition to the user's own uploaded frame and marquee (D58). Today the app ships three frames, all marquee variants (`js/frames.js`: marquee, marquee-glow, marquee-narrow, PNGs in `assets/frames/`), plus no frame and a custom image URL.
-
-- **How:** for example classic theatre marquee, art deco, modern minimal, retro neon, drive-in and a plain gallery mat, each with a matching caption style for the marquee captions, chosen in Settings and by the swipe in Touch gestures. This also revives "Frame rotation" (swap the frame daily or weekly to spread wear): the Ideas shelved it because the three marquee frames put their bulbs within about 1.5 points of each other, which styles with different geometry no longer do.
-- **Constraints:** every style is original or openly licensed artwork with its licence recorded beside it in the repo, never a studio's or chain's trademarked design. Each style declares its poster window the way the built-in frames do now. Dark, low-light styles are preferred for OLED, and a style with large bright areas says so (frame brightness and night dim still apply). Styles stay small enough for the precache budget on a Pi, or load on demand.
-- **Order:** no release yet, built with the marquee captions and before the frame swipe in Touch gestures, which needs more than one look to swipe through.
-
-### Poster transitions
-A choice of style, with length and easing controls (D62). 2.1 has one transition, a crossfade whose length is set in Settings (`crossfadeMs`, 0 to 10000 ms, default 1200; 0 is a cut).
-
-- **How:** crossfade, cut, fade through black, slide, push, zoom, and a random mix of the chosen ones. The slide direction follows the swipe in Touch gestures and the Chain mode of Multiple displays.
-- **Constraints:** the frame never moves, only the poster inside its window. Every style animates only opacity and transform so a Pi's compositor runs it smoothly, and each is checked for dropped frames on a Pi (verify). Slides and pushes follow the viewer's rotation. The user's reduced-motion preference turns every style into a crossfade. A pixel-shift glide and a transition should not overlap; whether 2.1 already keeps them apart is checked when the entry is planned.
-- **Order:** no release yet, before Touch gestures, which reuse the slide.
+- **Why it waits:** the artwork is the owner's to supply.
+- **Order:** with Coming Soon for titles not in the library, or whenever the artwork arrives.
 
 ### Touch gestures
 Swipes and taps on the poster (D56).
@@ -405,9 +405,6 @@ Easy ways to find particular posters (D66): a search box (type a title, or an ac
 - **Constraints:** results show only titles the household limit and the Rating schedule slot allow, so search cannot reach a hidden title. In kiosk mode search sits behind the controls' reveal hold and, if the owner chooses, the PIN. Searching never sends the token anywhere else.
 - **Order:** no release yet, with the playlist and Favourites, since search is how a playlist gets filled.
 
-### QR code to the title
-A small optional QR code that opens the title in the Plex app or its trailer on a phone (D64). Read-only, carries no token, hidden in kiosk mode unless allowed. Order: any release after 2.3 (2.2 and 2.3 shipped without it).
-
 ### Play now
 Play the title on screen from a control button, or from the double tap or long press of Touch gestures (which then opens a small menu: Favourites, Watch later, Play now) (D65).
 
@@ -418,18 +415,18 @@ Play the title on screen from a control button, or from the double tap or long p
 - **Order:** "Here" and the other adapters in a later run (Jellyfin and Emby get it per adapter); the gesture entry after Touch gestures, whose menu it joins.
 
 ### Movie-night countdown
-A showtime switches the display to that film with a "Feature presentation begins in mm:ss" marquee, plus an optional "Tonight's lineup" board from a playlist (D64). Needs the Poster playlist and the marquee captions. Order: a later 2.4.x run (D134 1).
+A showtime switches the display to that film with a "Feature presentation begins in mm:ss" marquee, plus an optional "Tonight's lineup" board from a playlist (D64). Needs the Poster playlist; the marquee captions shipped in 2.6. Order: a later 2.4.x run (D134 1).
 
 ### Poster artwork sources
 Poster art from TMDB (textless, a language, the largest) and Title as logo shipped in 2.5 (see "Done in 2.5"). Still open: art from fanart.tv, an alternate poster that fits the frame window's shape (see Gap fill), and a logo in the marquee frame itself rather than in the title card. Downloaded art goes through the same cache-first path and cache limit as 2.1's posters.
 
 ### Birthday and occasion mode
-On a set date, a poster with a family member's name ("Starring Emma") or their favourite films, and holiday takeovers (D64). Names and dates are personal data: kept only in the display's own settings, never sent anywhere, left out of exports unless chosen, like the token. Needs the Frame and marquee styles. Order: a later 2.4.x run (D134 1).
+On a set date, a poster with a family member's name ("Starring Emma") or their favourite films, and holiday takeovers (D64). Names and dates are personal data: kept only in the display's own settings, never sent anywhere, left out of exports unless chosen, like the token. Builds on the frame styles of 2.6. Order: a later 2.4.x run (D134 1).
 
 ### Picture frame mode
 A third main-screen choice: personal photos or art shown in picture-frame styles instead of posters in a marquee frame (D70). Each display picks its main screen: **Posters** (today), **Browse first** or **Picture frame**, and Home controls is a fourth choice; the browse screens and Home controls open over any of them the same way.
 
-- **How:** photos in frames (wood, metal, gallery mat; the Frame and marquee styles pack gains photo frames, and the marquee and captions are off by default), with the poster transitions plus a slow pan and zoom, the gap fill for photos whose shape does not match, and optional captions (date, place, album, or artist and title for art). Photo sources, each a source adapter: a **Plex Photos library**; a **folder on the display or the network**, read through the local device helper; **Immich** and other self-hosted photo servers; **open-access art collections** from museums that publish public-domain images with an API (for example The Met, the Art Institute of Chicago, the Rijksmuseum), with each work's credit shown as their terms require. **Google Photos and iCloud** are (verify) and unconfirmed: Google limited what its Photos API lets other apps read, and iCloud has no general public photo API, so both are researched before they are promised.
+- **How:** photos in frames (wood, metal, gallery mat; the frame styles of 2.6 gain photo frames, and the marquee and captions are off by default), with the poster transitions plus a slow pan and zoom, the gap fill for photos whose shape does not match, and optional captions (date, place, album, or artist and title for art). Photo sources, each a source adapter: a **Plex Photos library**; a **folder on the display or the network**, read through the local device helper; **Immich** and other self-hosted photo servers; **open-access art collections** from museums that publish public-domain images with an API (for example The Met, the Art Institute of Chicago, the Rijksmuseum), with each work's credit shown as their terms require. **Google Photos and iCloud** are (verify) and unconfirmed: Google limited what its Photos API lets other apps read, and iCloud has no general public photo API, so both are researched before they are promised.
 - **Constraints:** personal photos never leave the home network and are never uploaded or sent to another service. Photo location data is shown only if the owner turns it on. Photos follow the image's orientation data. The household content limit does not apply to photos (they have no rating), so a display shared with children shows only albums the owner picks, behind the PIN. All 2.1 protections (sleep, pixel shift, dimming, cache-first downloads, cache limit) apply unchanged.
 - **Order:** a later 2.4.x run (D134 1); the source adapters exist since 2.4 (Plex Photos first, since it reuses the Plex adapter, then the folder and Immich, then museum art); the main-screen choice itself ships with Browse first mode (3.0).
 
@@ -485,9 +482,6 @@ Animate the marquee frame's bulbs.
 
 - **Why it waits (D1):** a moving overlay does not rest the pixels underneath it, which is what burn-in protection needs, and an endless animation keeps a Pi compositing around the clock.
 
-### Seasonal schedules
-Pick a collection or frame by date range: horror in October, holiday films in December, a kids' collection on weekend mornings. Reuses the schedule helpers that sleep and night dim already use. Order: after the Rating schedule, which shares its schedule editor.
-
 ### Trailer on demand
 Hold OK to play the current title's trailer when Plex has one. It must respect kiosk mode, the PIN and the household content limit.
 
@@ -524,3 +518,14 @@ Left open by runs 11, 12 and 15; none changes the limit in force.
 - **Allowed devices and Play now:** a check with a real screen reader (D188 5).
 - **Browser specs near the runner's limit:** `play-now` and `jellyfin` take about 180 s or more on a loaded devbox (D244); split the ones that take more than 120 s on a quiet host.
 - **The card after several failures:** When several servers fail in different ways, the card's buttons follow the order of the chosen libraries and its sentences the order of the server list.
+- **A poster that is fading out:** the selection is not asked again for it, only the limit (D250 10).
+- **A Save that moves to another server:** a picture of the old server still loading is stored in the offline cache with its title (D252).
+- **Browser specs that depend on load:** `gap-fill` case 15 reads a pixel in mid-fade in real time; `qr` case 6a at rotation 90 measures the code's place once; `marquee-core` case 16 waits 15 s for a poster to change. Each failed once on a loaded devbox and passed alone.
+- **Poster transitions:** after a blocked screen a cut can become a fade when a resize falls in the same frame; a throw inside `show()` during a cut leaves the cut flag set; a new frame of another shape moves the stage in the task of a change; a directly loaded poster address is fetched twice during a transition.
+- **Marquee captions:** the session drawn is not cleared after a draw that throws or a title that is rated again; a Save whose waits cross a slot boundary; the diagnostics line that names the account.
+- **The one-colour caption plate** shows faintly as a rectangle on the three marquees' gradient.
+- **QR code:** Plex tells its own posters by picture path, so a picture of the old server still loading during a Save can get the new server's identifier (no address is shown); a poster box much narrower than the frame window gets no code, even where one with smaller modules would fit (the module size comes from the window's width), and the logged line says the window is too small; a pinned poster's cache entry gets no identifier from the retry; a server reinstalled at the same address keeps its old identifier until a reload; no test fails if a playing Jellyfin or Emby title loses its client's mark.
+- **Line under the poster:** it is rebuilt at each poll inside a live region, so a screen reader may repeat it; the Settings help does not say that a Plex episode shows no line.
+- **Settings help text:** "Production houses are the household's in 2.5, not the profile's" names a version; drop "in 2.5" when that text is next touched.
+- **On this day:** a title whose image always fails is never recorded as shown, so in a library of about ten titles the ordinary draw can pick it every time; a clock set back within the day holds today's turn until it catches up; no test pins that only the very poster object handed out counts as a turn.
+- **Seasons:** a season's collection is kept after the server's type changes (on TMDB no new poster can be drawn on its days until it ends; the limit holds); the empty card's advice does not name the season; a playlist title with no recorded library can stay until the next rotation when a playlist selection ends; the footer's "A season needs your attention" can stay after a refused Save followed by Export or Import; no unit test fails when the seasons term leaves `holdsScopedId`; a season kept because its date could not be read shows as an ordinary 01-01 to 12-31 row, and its profile's selection holds all year; "In force now" also marks a season whose profile changes nothing.

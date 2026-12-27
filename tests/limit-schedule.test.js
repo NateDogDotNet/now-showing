@@ -2,6 +2,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createLimitWatch, describeLimitNow, limitInForce, MAX_SLOTS, nextLimitChange, sanitizeSlots, slotInForce, STRICTEST, wasUnreadable } from '../js/limit-schedule.js';
+import { resolveSettings } from '../js/profiles.js';
 import { defaults, sanitize } from '../js/settings.js';
 
 // 2026-01-05 is a Monday. `at(h, m, day)` is local time, so the cases hold in any timezone.
@@ -547,4 +548,210 @@ test('wasUnreadable: marks the G-all-day stand-in for an unreadable schedule unt
   const stored = JSON.parse(JSON.stringify(loaded));
   assert.deepEqual(stored.limitSlots, [{ start: '00:00', limit: 'G' }]);
   assert.equal(wasUnreadable(sanitize(stored).limitSlots), false);
+});
+
+// ---- seasons (R-SEAS-1): a season only tightens ----
+
+const LADDER = ['G', 'PG', 'PG-13', 'R', 'NC-17', ''];
+const rung = (limit) => LADDER.indexOf(limit);
+const prof = (id, maxContentRating) => ({ id, name: id, maxContentRating });
+const oct = (extra = {}) => ({ id: 'oct', name: 'Halloween', from: '10-01', to: '10-31', frameId: '', ...extra });
+const coll = { kind: 'collection', key: '101', title: 'Double Features' };
+const onOct = (d, h = 12, m = 0) => new Date(2026, 9, d, h, m);
+const withSeasons = (seasons, maxContentRating = 'PG-13', profiles = [], limitSlots = []) => ({ maxContentRating, seasons, profiles, limitSlots });
+
+test('a season profile can tighten the limit and never loosen it', () => {
+  let cases = 0;
+  const date = onOct(15);
+  for (const base of LADDER) {
+    for (const own of LADDER) {
+      for (const slotLimit of [null, 'G', 'PG-13', '']) {
+        const limitSlots = slotLimit === null ? [] : [slot('00:00', slotLimit)];
+        const profiles = [prof('p', own), prof('q', 'PG')];
+        const alone = limitInForce(withSeasons([], base, profiles, limitSlots), date);
+        const one = limitInForce(withSeasons([oct({ profile: 'p' })], base, profiles, limitSlots), date);
+        const want = base === '' ? '' : LADDER[Math.min(rung(alone), rung(own))];
+        assert.equal(one, want, `base ${base}, slot ${slotLimit}, profile ${own}`);
+        assert.ok(rung(one) <= rung(alone));
+        cases++;
+        // A second season over the same day, longer or shorter, with a profile, only a frame or only a collection.
+        for (const span of [{ from: '09-01', to: '11-30' }, { from: '10-14', to: '10-16' }]) {
+          for (const extra of [{ profile: 'q' }, { frameId: 'gallery' }, { source: coll }]) {
+            const second = { id: 'two', name: 'two', frameId: '', ...span, ...extra };
+            for (const list of [[oct({ profile: 'p' }), second], [second, oct({ profile: 'p' })]]) {
+              const two = limitInForce(withSeasons(list, base, profiles, limitSlots), date);
+              const secondAlone = limitInForce(withSeasons([second], base, profiles, limitSlots), date);
+              assert.ok(rung(two) <= rung(alone), 'never looser than without either season');
+              assert.ok(rung(two) <= rung(one) && rung(two) <= rung(secondAlone), 'adding a season never loosens');
+              assert.equal(two, base === '' ? '' : LADDER[Math.min(rung(one), extra.profile ? rung('PG') : LADDER.length)]);
+              cases++;
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(cases, 6 * 6 * 4 * 13);
+});
+
+test('a season that names a missing profile gives G', () => {
+  assert.equal(limitInForce(withSeasons([oct({ profile: 'gone' })], 'R'), onOct(1, 0, 0)), 'G');
+  assert.equal(limitInForce(withSeasons([oct({ profile: 'gone' })], 'R'), new Date(2026, 10, 1, 0, 0)), 'R');
+});
+
+test('a season whose stored profile is not text gives G', () => {
+  for (const profile of [7, {}, true, false]) {
+    let s = JSON.parse(JSON.stringify({ maxContentRating: 'PG-13', seasons: [oct({ profile })] }));
+    for (let reading = 1; reading <= 2; reading++) {
+      s = JSON.parse(JSON.stringify(sanitize(s)));
+      assert.equal(limitInForce(s, onOct(15)), 'G', `${JSON.stringify(profile)}, reading ${reading}`);
+      assert.equal(limitInForce(s, new Date(2026, 10, 15)), 'PG-13');
+    }
+  }
+});
+
+test('with a clock that is not set every season profile counts', () => {
+  const s = withSeasons([oct({ profile: 'p' }), { id: 'jan', name: 'Jan', from: '01-01', to: '01-31', profile: 'gone', frameId: '' }], 'R', [prof('p', 'PG')]);
+  assert.equal(limitInForce(s, new Date(2020, 5, 1)), 'G', 'a season that names a missing profile counts as G');
+  assert.equal(limitInForce({ ...s, seasons: s.seasons.slice(0, 1) }, new Date(2020, 5, 1)), 'PG');
+  assert.equal(limitInForce({ ...s, limitSlots: [slot('06:00', 'G')], seasons: s.seasons.slice(0, 1) }, new Date(2020, 5, 1)), 'G', "and today's own rule still counts");
+});
+
+test('with the household limit off a season sets no limit', () => {
+  for (const profile of ['p', 'gone']) {
+    const s = withSeasons([oct({ profile })], '', [prof('p', 'G')]);
+    for (const d of [onOct(15), new Date(2020, 5, 1)]) assert.equal(limitInForce(s, d), '');
+    assert.equal(limitInForce({ ...s, limitSlots: [slot('06:00', 'G')] }, onOct(15)), '');
+  }
+});
+
+test('a season that names no profile gives no limit of its own', () => {
+  for (const extra of [{ frameId: 'gallery' }, { source: coll }]) {
+    for (const profile of [undefined, null, '']) {
+      let s = { maxContentRating: 'PG-13', seasons: [oct({ ...extra, profile })] };
+      for (let reading = 1; reading <= 2; reading++) {
+        s = JSON.parse(JSON.stringify(sanitize(s)));
+        assert.equal(limitInForce(s, onOct(15)), 'PG-13', `${String(profile)}, reading ${reading}`);
+        assert.equal(limitInForce(s, new Date(2020, 9, 15)), 'PG-13');
+        const resolved = resolveSettings(s, onOct(15));
+        assert.deepEqual([resolved.seasonFrameId, resolved.source], extra.source ? ['', coll] : ['gallery', null]);
+      }
+    }
+  }
+});
+
+test('every season of the day counts for the limit', () => {
+  const list = [
+    { id: 'd', name: 'December', from: '12-01', to: '12-31', profile: 'k', frameId: '' },
+    { id: 'c', name: 'Christmas week', from: '12-20', to: '12-26', frameId: 'gallery' },
+  ];
+  const s = sanitize({ maxContentRating: 'PG-13', seasons: list, profiles: [{ ...prof('k', 'G'), name: 'Kids' }] });
+  const eve = new Date(2026, 11, 24, 12, 0);
+  assert.equal(limitInForce(s, eve), 'G');
+  assert.equal(resolveSettings(s, eve).seasonFrameId, 'gallery');
+});
+
+test('the next change of the limit counts the first and last day of a season', () => {
+  const s = withSeasons([oct({ profile: 'p' })], 'PG-13', [prof('p', 'G')]);
+  const sept = new Date(2026, 8, 20, 12, 0);
+  assert.deepEqual(nextLimitChange(s, sept), { limit: 'PG-13', until: new Date(2026, 9, 1, 0, 0) });
+  assert.deepEqual(nextLimitChange(s, onOct(5)), { limit: 'G', until: new Date(2026, 10, 1, 0, 0) });
+  assert.equal(describeLimitNow(s, onOct(5)), 'In force now: G (Halloween season) until 1 Nov 00:00.');
+  assert.equal(describeLimitNow(s, onOct(31, 8)), 'In force now: G (Halloween season) until tomorrow 00:00.');
+  assert.equal(describeLimitNow(s, sept), 'In force now: PG-13 until 1 Oct 00:00.');
+  // With slots: the season holds the limit at G over every slot boundary, until its end; outside it the slots rule.
+  const slotted = { ...s, limitSlots: [slot('06:00', 'PG-13'), slot('20:00', 'R')] };
+  assert.deepEqual(nextLimitChange(slotted, onOct(5)), { limit: 'G', until: new Date(2026, 10, 1, 0, 0) });
+  assert.deepEqual(nextLimitChange(slotted, sept), { limit: 'PG-13', until: new Date(2026, 8, 20, 20, 0) });
+  // The season's end falls where the slot in force is G too: the change is at the next slot start after it.
+  const night = { ...s, limitSlots: [slot('06:00', 'PG-13'), slot('22:00', 'G')] };
+  assert.deepEqual(nextLimitChange(night, onOct(5)), { limit: 'G', until: new Date(2026, 10, 1, 6, 0) });
+  // A season that never changes the limit, and one all year round, name no time.
+  assert.equal(nextLimitChange(withSeasons([oct({ frameId: 'gallery' })]), sept).until, null);
+  assert.equal(nextLimitChange(withSeasons([oct({ from: '01-01', to: '12-31', profile: 'p' })], 'PG-13', [prof('p', 'G')]), sept).until, null);
+});
+
+test('the status line names the season only when it changes the limit, the first that gives it', () => {
+  const profiles = [prof('k', 'G'), prof('p', 'PG')];
+  const two = [oct({ id: 'a', name: 'Soft', profile: 'p' }), oct({ id: 'b', name: 'Halloween', profile: 'k' }), oct({ id: 'c', name: 'Third', profile: 'k' })];
+  assert.match(describeLimitNow(withSeasons(two, 'PG-13', profiles), onOct(5)), /^In force now: G \(Halloween season\) until /);
+  assert.equal(describeLimitNow(withSeasons(two, 'G', profiles), onOct(5)), 'In force now: G.');
+  // A season looser than the household's own says nothing, and a slot's profile keeps its name.
+  const own = withSeasons([oct({ profile: 'p' })], 'PG-13', profiles, [slot('00:00', 'G')]);
+  assert.equal(describeLimitNow(own, onOct(5)), 'In force now: G all day.');
+  const byProfile = { ...withSeasons([oct({ profile: 'k' })], 'PG-13', profiles), limitSlots: [{ start: '00:00', profile: 'p' }] };
+  assert.match(describeLimitNow(byProfile, onOct(5)), /^In force now: G \(Halloween season\)/);
+  assert.match(describeLimitNow({ ...byProfile, seasons: [] }, onOct(5)), /^In force now: PG \(p profile\)/);
+  assert.equal(describeLimitNow(withSeasons([oct({ profile: 'k' })], 'PG-13', profiles), new Date(2020, 0, 1)), 'The clock is not set, so the strictest limit applies: G.');
+});
+
+test('a season with only a frame or only a collection is noticed when it begins and ends', () => {
+  for (const extra of [{ frameId: 'gallery' }, { source: coll }]) {
+    for (const base of ['PG-13', '']) {
+      const settings = { maxContentRating: base, seasons: [oct(extra)] };
+      let now = new Date(2026, 8, 30, 23, 59, 59);
+      let calls = 0;
+      const watch = createLimitWatch({ getSettings: () => settings, now: () => now, onChange: () => calls++ });
+      const step = (d) => ((now = d), watch.check(), calls);
+      const what = `${JSON.stringify(extra)} base ${base}`;
+      assert.equal(step(new Date(2026, 8, 30, 23, 59, 59)), 0, what);
+      assert.equal(step(new Date(2026, 9, 1, 0, 0, 0)), 1, `begins: ${what}`);
+      assert.equal(step(new Date(2026, 9, 1, 0, 0, 1)), 1, what);
+      assert.equal(step(new Date(2026, 9, 31, 23, 59, 59)), 1, what);
+      assert.equal(step(new Date(2026, 10, 1, 0, 0, 0)), 2, `ends: ${what}`);
+      assert.equal(step(new Date(2026, 10, 1, 0, 0, 1)), 2, what);
+    }
+  }
+});
+
+test('a season whose date cannot be read holds its profile limit every day', () => {
+  const household = (seasons, maxContentRating = 'PG-13') => ({ maxContentRating, seasons, profiles: [{ ...prof('k', 'G'), name: 'Kids' }] });
+  const march = new Date(2026, 2, 15, 12);
+  const lists = [...['10-1', '10/01', ' 10-01', 1001, null].map((from) => [{ id: 'h', name: 'H', from, to: '10-31', profile: 'k' }]), {}, 'x'];
+  for (const seasons of lists) {
+    let s = household(seasons);
+    for (let reading = 1; reading <= 2; reading++) {
+      s = JSON.parse(JSON.stringify(sanitize(s)));
+      for (const d of [onOct(15), march]) assert.equal(limitInForce(s, d), 'G', `${JSON.stringify(seasons)}, reading ${reading}`);
+      const resolved = resolveSettings(s, march);
+      assert.deepEqual([resolved.seasonFrameId, resolved.source], ['', null]);
+    }
+    assert.equal(limitInForce(sanitize(household(seasons, '')), march), '', 'the household limit off');
+  }
+  for (const s of [household(null), household(undefined)]) assert.equal(limitInForce(sanitize(s), onOct(15)), 'PG-13');
+});
+
+test('a losing season that switches the now-playing rule on is noticed', () => {
+  const profiles = [{ ...prof('p', 'G'), limitNowPlaying: false }, { ...prof('q', 'G'), limitNowPlaying: true }];
+  const short = oct({ id: 'short', from: '10-01', to: '10-31', profile: 'p' });
+  const long = oct({ id: 'long', from: '10-03', to: '11-30', profile: 'q' });
+  for (const [base, want] of [['PG', 1], ['', 0]]) {
+    const settings = { maxContentRating: base, limitNowPlaying: false, seasons: [short, long], profiles };
+    let now = onOct(2);
+    let calls = 0;
+    const watch = createLimitWatch({ getSettings: () => settings, now: () => now, onChange: () => calls++ });
+    now = onOct(3);
+    watch.check();
+    assert.equal(calls, want, `base '${base}': the season, its limit and the slot are as before`);
+  }
+});
+
+test('the look-ahead finds a season about a year ahead', () => {
+  const s = withSeasons([oct({ from: '09-25', to: '09-30', profile: 'p' })], 'PG-13', [prof('p', 'G')]);
+  assert.deepEqual(nextLimitChange(s, onOct(5)), { limit: 'PG-13', until: new Date(2027, 8, 25, 0, 0) });
+});
+
+test('the look-ahead runs a week past the end of a season', () => {
+  // Base G with an R slot at the weekend only; the season (G) ends on Wednesday 21 October, and the first later change is on Saturday.
+  const s = withSeasons([oct({ to: '10-21', profile: 'p' })], 'G', [prof('p', 'G')], [slot('00:00', 'R', [0, 6])]);
+  assert.deepEqual(nextLimitChange(s, onOct(5)), { limit: 'G', until: new Date(2026, 9, 24, 0, 0) });
+});
+
+test('the look-ahead reads the stored seasons once', () => {
+  const list = [oct({ profile: 'p' }), oct({ id: 'x', from: '03-01', to: '03-02', profile: 'p' })];
+  let reads = 0;
+  const s = { maxContentRating: 'PG-13', profiles: [prof('p', 'G')], limitSlots: [slot('06:00', 'PG-13')] };
+  Object.defineProperty(s, 'seasons', { enumerable: true, get: () => (reads++, list) });
+  assert.deepEqual(nextLimitChange(s, onOct(5)), { limit: 'G', until: new Date(2026, 10, 1, 0, 0) });
+  assert.equal(reads, 1);
 });

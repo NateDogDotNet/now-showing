@@ -375,3 +375,14 @@ test('movie/{id} and tv/{id}: the details, with the appended certifications; an 
   assert.equal((await get('/3/movie/424242')).status, 404);
   assert.equal((await get('/3/tv/1004')).status, 404, 'a movie id is no show');
 });
+
+test('the TMDB mock serves the 2.6 fields', async () => {
+  const movie = (await get('/3/movie/1001')).body;
+  assert.equal(typeof movie.tagline, 'string');
+  assert.ok(movie.tagline.length > 0);
+  assert.match(movie.release_date, /^\d{4}-06-15$/);
+  const show = (await get('/3/tv/2001')).body;
+  assert.ok(show.tagline.length > 0);
+  assert.match(show.first_air_date, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal((await get('/3/movie/popular')).body.results[0].tagline, undefined, 'a list result carries none, as on TMDB');
+});

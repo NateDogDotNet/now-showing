@@ -2111,3 +2111,231 @@ test("D214 3: a viewer profile in force draws from the household's house list (a
   await w.engine.decide({ force: true }).catch(() => null);
   assert.deepEqual(w.client.calls.pool.at(-1).houses, ['Pixar'], 'so does the other profile');
 });
+
+// "On this day" (2.6, R-DAY-1): rows G1 to G9. The clock is local 19 May 2032 and moves only by the case's own `advance`.
+const MINUTE = 60_000;
+/** A round anniversary on 19 May 2032 (60 years), and a plain one (33). */
+const ROUND_DATE = '1972-05-19';
+const PLAIN_DATE = '1999-05-19';
+const dated = (k, releaseDate, extra = {}) => ({ ...poster(k), releaseDate, contentRating: 'G', ...extra });
+const others = (n) => Array.from({ length: n }, (_, i) => dated(`o${i}`, i % 2 ? '1999-06-19' : undefined));
+/** Seeded values, all below 0.9: with today's titles last in a pool of 40 or more, the ordinary draw never reaches the last two. */
+function below(limit = 0.9, seed = 7) {
+  let a = seed;
+  return () => {
+    a = (a * 48271) % 2147483647;
+    return (a / 2147483647) * limit;
+  };
+}
+
+function onTheDay(pool, { settings: overrides = {}, random = below(), sessions = [], storage, at = new Date(2032, 4, 19, 8, 0) } = {}) {
+  let t = at.getTime();
+  const settings = { ...defaults(), plexToken: 't', serverUrl: 'http://s', libraryKey: '1', rotateSeconds: 300, onThisDay: 'all', showNowPlaying: false, ...overrides };
+  const client = fakeClient({ pool, sessions });
+  const engine = createEngine({ client, getSettings: () => settings, now: () => t, random, ...(storage ? { storage } : {}) });
+  /** One decision, shown as main.js shows a poster that could be drawn. */
+  const draw = async (options = { force: true }) => {
+    const d = await engine.decide(options);
+    if (d) engine.shown(d.poster);
+    return d?.poster.ratingKey ?? null;
+  };
+  return { engine, client, settings, draw, advance: (minutes) => (t += minutes * MINUTE), time: () => t };
+}
+
+test('a title of today is drawn once an hour and the ordinary draw goes on between', async () => {
+  const todays = [dated('A', ROUND_DATE), dated('B', PLAIN_DATE)];
+  const w = onTheDay([...others(48), ...todays]);
+  const turns = [];
+  for (let minute = 0; minute < 240; minute += 5) {
+    const key = await w.draw({});
+    assert.ok(key, `a draw at minute ${minute}`);
+    if (key === 'A' || key === 'B') turns.push([minute, key]);
+    w.advance(5);
+  }
+  assert.deepEqual(turns, [[0, 'A'], [60, 'B'], [120, 'A'], [180, 'B']]);
+  // G4: the one whose turn was longest ago is on screen when the hour is over: the other one is drawn.
+  w.engine.shown(todays[0]);
+  assert.equal(await w.draw(), 'B');
+
+  // G4: a single title of today on screen: the ordinary draw, and no turn of its own.
+  const single = onTheDay([...others(48), todays[0]]);
+  assert.equal(await single.draw(), 'A');
+  single.advance(61);
+  assert.match(await single.draw(), /^o/);
+  assert.equal(await single.draw(), 'A', 'off the screen again, its hour is still over');
+
+  // G4: a pin that has just been taken off. G6: while it is on, the pin wins and nothing is a turn.
+  const pinned = onTheDay([...others(48), ...todays], { settings: { staticRatingKey: 'A' } });
+  pinned.client.item = async () => ({ ...todays[0], source: 'static' });
+  assert.equal(await pinned.draw(), 'A');
+  pinned.advance(61);
+  assert.equal(await pinned.draw(), 'A', 'the pin, at the hour');
+  pinned.settings.staticRatingKey = '';
+  assert.equal(await pinned.draw(), 'B', 'A is on screen: the next one');
+
+  // G6: something playing wins, also when it is a title of today, and is not a showing of it.
+  const sessions = [{ type: 'movie', ratingKey: 'A', title: 'Playing', thumb: '/t/A', contentRating: 'G' }];
+  const playing = onTheDay([...others(48), todays[0]], { sessions, settings: { showNowPlaying: true } });
+  const np = await playing.engine.decide();
+  assert.equal(np.poster.source, 'now-playing');
+  playing.engine.shown(np.poster); // as main.js does: no turn (G6)
+  sessions.length = 0;
+  playing.engine.shown(others(1)[0]); // A is off the screen again, so only a turn could hold it back
+  assert.equal(await playing.draw(), 'A', 'its turn is still to come');
+});
+
+test('among titles of today the longest ago comes first, then a round one, then chance; an ordinary draw of one that is shown is its turn too', async () => {
+  // Never had a turn, one round: the round one, whatever the chance says.
+  for (const value of [0, 0.999]) {
+    const w = onTheDay([...others(3), dated('P', PLAIN_DATE), dated('R', ROUND_DATE)], { random: () => value });
+    assert.equal(await w.draw(), 'R', `random ${value}`);
+  }
+  // Two equals: by chance.
+  for (const [value, want] of [[0, 'P'], [0.999, 'Q']]) {
+    const w = onTheDay([...others(3), dated('P', PLAIN_DATE), dated('Q', PLAIN_DATE)], { random: () => value });
+    assert.equal(await w.draw(), want, `random ${value}`);
+  }
+  // G2: the ordinary draw is over the whole pool, today's titles too, and such a draw, shown, is a turn (G1).
+  let value = 0;
+  const w = onTheDay([dated('x'), dated('y'), dated('A', ROUND_DATE), dated('B', PLAIN_DATE)], { random: () => value });
+  assert.equal(await w.draw(), 'A');
+  w.advance(5);
+  value = 0.999;
+  assert.equal(await w.draw(), 'B', 'the ordinary draw reaches the other title of today');
+  value = 0;
+  w.advance(55);
+  assert.equal(await w.draw(), 'x', 'an hour after A, but only 55 minutes after B');
+  w.advance(5);
+  assert.equal(await w.draw(), 'A', 'an hour after B: A, whose turn was longest ago');
+});
+
+test('a turn counts while its title is of today, whatever the pool holds by then', async () => {
+  // The pool is loaded again without the title that had its turn: the hour still holds.
+  const pool = [...others(48), dated('A', ROUND_DATE)];
+  const w = onTheDay(pool);
+  assert.equal(await w.draw(), 'A');
+  pool.splice(-1, 1, dated('B', PLAIN_DATE));
+  w.engine.invalidate();
+  w.advance(30);
+  assert.match(await w.draw(), /^o/);
+  w.advance(30);
+  assert.equal(await w.draw(), 'B');
+  // A turn of yesterday's title does not hold back today's.
+  const night = onTheDay([...others(48), dated('A', ROUND_DATE), dated('N', '1999-05-20')], { at: new Date(2032, 4, 19, 23, 40) });
+  assert.equal(await night.draw(), 'A');
+  night.advance(30);
+  assert.equal(await night.draw(), 'N', 'after midnight');
+  // And the days go by the engine's own clock: with `round` a plain anniversary is an ordinary title.
+  const round = onTheDay([...others(48), dated('P', PLAIN_DATE)], { settings: { onThisDay: 'round' } });
+  assert.match(await round.draw(), /^o/);
+});
+
+test('a title of today passes the no-repeat window but never the limit or the selection', async () => {
+  const entries = new Map();
+  const storage = { getItem: (k) => entries.get(k) ?? null, setItem: (k, v) => entries.set(k, v), removeItem: (k) => entries.delete(k) };
+  const comedy = { genres: ['Comedy'] };
+  // 40 ordinary titles first and today's last: with values below 0.9 only a turn (G1) can reach the last three.
+  const pool = [
+    ...others(40).map((p) => ({ ...p, ...comedy })),
+    dated('A', ROUND_DATE, comedy),
+    dated('R', ROUND_DATE, { ...comedy, contentRating: 'R' }),
+    dated('D', ROUND_DATE, { genres: ['Drama'] }),
+  ];
+  const w = onTheDay(pool, { storage, settings: { noRepeatDays: 7, maxContentRating: 'PG', genres: [{ key: '', title: 'Comedy' }] } });
+  // G3: A has just been shown, so both the window and the last 10 hold it back from the ordinary draw.
+  w.engine.shown(pool[40]);
+  w.engine.shown(pool[0]);
+  w.advance(1);
+  assert.equal(await w.draw(), 'A');
+  assert.equal(JSON.parse(entries.get('plexPoster.shownAt')).A, w.time(), 'recorded as shown');
+  // G5: never an R title under PG, nor one outside the genre, over twelve hourly turns, all on the one day.
+  const seen = [];
+  for (let i = 0; i < 12 * 12; i++) {
+    w.advance(5);
+    seen.push(await w.draw());
+  }
+  assert.deepEqual(seen.filter((k) => !/^o/.test(k)), Array(12).fill('A'), 'A once an hour, and no other title of today');
+});
+
+test('with no title of today the draw is as before', async () => {
+  const run = async (onThisDay, pool, weighting) => {
+    const random = below(1, 11);
+    let calls = 0;
+    const w = onTheDay(pool, { random: () => (calls++, random()), settings: { onThisDay, weighting } });
+    const keys = [];
+    for (let i = 0; i < 40; i++) {
+      keys.push(await w.draw());
+      w.advance(10);
+    }
+    return { keys, calls };
+  };
+  const none = [...others(14), dated('later', '2033-05-19'), dated('today', '2032-05-19'), dated('hidden', undefined)];
+  const some = [...others(14), dated('A', ROUND_DATE), dated('B', PLAIN_DATE)];
+  const undated = some.map((p) => ({ ...p, releaseDate: undefined }));
+  for (const weighting of ['off', 'rated']) {
+    for (const mode of ['all', 'round']) assert.deepEqual(await run(mode, none, weighting), await run('off', none, weighting), `${mode}, ${weighting}`);
+    assert.deepEqual(await run('off', some, weighting), await run('off', undated, weighting), `off with titles of today, ${weighting}`);
+  }
+});
+
+test('a title of today that cannot be shown has had its turn', async () => {
+  // G9: `decide` hands the title out and `shown` is never called for it, as after a failed or refused draw.
+  const run = async (todays) => {
+    const w = onTheDay([...others(20), ...todays], { random: () => 0 });
+    const turns = [];
+    for (let minute = 0; minute <= 120; minute += 5) {
+      const d = await w.engine.decide();
+      if (d.poster.releaseDate?.endsWith('05-19')) turns.push([minute, d.poster.ratingKey]);
+      else w.engine.shown(d.poster);
+      w.advance(5);
+    }
+    return turns;
+  };
+  assert.deepEqual(await run([dated('A', ROUND_DATE), dated('B', PLAIN_DATE)]), [[0, 'A'], [60, 'B'], [120, 'A']]);
+  assert.deepEqual(await run([dated('A', ROUND_DATE)]), [[0, 'A'], [60, 'A'], [120, 'A']]);
+});
+
+test("an ordinary draw of a title of today that fails is no turn (D259 1)", async () => {
+  // A's picture always fails, so `shown` is never called for it; the ordinary draw (random at the end of the pool) keeps picking it.
+  const w = onTheDay([...others(20), dated('B', PLAIN_DATE), dated('A', ROUND_DATE)], { random: () => 0.999 });
+  const tries = { A: [], B: [] };
+  for (let minute = 0; minute <= 120; minute += 5) {
+    const d = await w.engine.decide();
+    tries[d.poster.ratingKey]?.push(minute);
+    if (d.poster.ratingKey !== 'A') w.engine.shown(d.poster);
+    w.advance(5);
+  }
+  assert.deepEqual(tries.B, [60], 'B has its turn when the hour of the draw made for A is over');
+  assert.equal(tries.A.length, 24, 'A at every other draw');
+});
+
+test('an ordinary draw of a title of today counts from the time it is shown; a draw made for today from the time it is handed out', async () => {
+  let value = 0;
+  const w = onTheDay([dated('x'), dated('y'), dated('A', ROUND_DATE), dated('B', PLAIN_DATE)], { random: () => value });
+  // G1: A is handed out at 0 and shown at 10: the hour runs from 0.
+  const made = await w.engine.decide();
+  assert.equal(made.poster.ratingKey, 'A');
+  w.advance(10);
+  w.engine.shown(made.poster);
+  // The ordinary draw hands B out at 30, and it is shown at 40: the hour runs from 40.
+  w.advance(20);
+  value = 0.999;
+  const ordinary = await w.engine.decide({ force: true });
+  assert.equal(ordinary.poster.ratingKey, 'B');
+  w.advance(10);
+  w.engine.shown(ordinary.poster);
+  value = 0;
+  w.advance(59);
+  assert.equal(await w.draw(), 'x', 'minute 99: 59 minutes after B was shown');
+  w.advance(1);
+  assert.equal(await w.draw(), 'A', 'minute 100');
+
+  // With no ordinary draw between, a draw made for today that is shown late keeps its own time.
+  const late = onTheDay([...others(48), dated('A', ROUND_DATE)]);
+  const first = await late.engine.decide();
+  late.advance(10);
+  late.engine.shown(first.poster);
+  assert.match(await late.draw(), /^o/);
+  late.advance(50);
+  assert.equal(await late.draw(), 'A', 'minute 60');
+});

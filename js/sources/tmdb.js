@@ -21,6 +21,7 @@ import { SUMMARY_MAX, trimSummary } from '../fill.js';
 import { ratingPasses } from '../selection.js';
 import { SourceError } from './errors.js';
 import { buildUrl, timeoutSignal } from './http.js';
+import { titleFields } from '../poster-cache.js';
 
 export const API_BASE = 'https://api.themoviedb.org/3/';
 export const IMAGE_BASE = 'https://image.tmdb.org/t/p/';
@@ -118,6 +119,9 @@ export function certificationOf(type, reply) {
   return values.reduce((top, v) => (top === '' || ratingRank(v) > ratingRank(top) ? v : top), '');
 }
 
+/** The page of a title on themoviedb.org, or null unless the type is 'movie' or 'tv' and the id is digits (`titleLink`, js/sources/index.js). */
+export const tmdbPage = (type, id) => ((type === 'movie' || type === 'tv') && /^[0-9]+$/.test(String(id ?? '')) ? `https://www.themoviedb.org/${type}/${id}` : null);
+
 const KEY_FORM = /^(movie|tv):([0-9]+)$/;
 /** `{ type, id }` of a poster's `ratingKey` (`movie:603`, `tv:1399`), or null. */
 export function parseRatingKey(ratingKey) {
@@ -151,6 +155,8 @@ export function toPoster(item, type, { rating = '', names = new Map(), source = 
     summary: trimSummary(item.overview, SUMMARY_MAX),
     ...(genres.length ? { genres } : {}),
     ...(audience ? { audienceRating: audience } : {}),
+    itemType: type === 'movie' ? 'movie' : 'show',
+    ...titleFields({ releaseDate: date, tagline: item.tagline }), // TMDB sends no added date, and its cast and a critic score are not read
     ...(companyIds.length ? { companyIds } : {}), // a list result carries none: a title's details read (every TMDB title has one, D215 1) names its companies
     tmdbId: id,
     tmdbType: type,
@@ -243,7 +249,7 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
    */
   const read = (type, id) =>
     lookups(() => get(`${type}/${id}`, { language: LANGUAGE, append_to_response: type === 'movie' ? 'release_dates' : 'content_ratings' })).then(
-      (reply) => ({ rating: certificationOf(type, type === 'movie' ? reply?.release_dates : reply?.content_ratings), companyIds: companyIdsOf(reply) }),
+      (reply) => ({ rating: certificationOf(type, type === 'movie' ? reply?.release_dates : reply?.content_ratings), companyIds: companyIdsOf(reply), tagline: reply?.tagline }),
       (error) => (error?.kind === 'http' && error.status === 404 ? { rating: '', companyIds: [] } : { error }),
     );
 
@@ -281,6 +287,12 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
 
   return {
     label: 'TMDB',
+
+    /** The title's page on themoviedb.org (R-QR-1); it needs no request and no key. */
+    async titleLink(poster) {
+      const { type, id } = parseRatingKey(poster?.ratingKey) ?? { type: poster?.tmdbType, id: poster?.tmdbId };
+      return tmdbPage(type, id);
+    },
 
     /** Test connection (D210 4): 200 with `success: true` is connected; 401, 403 or `success: false` is kind `auth`; anything else is what `request` says. */
     async identity() {
@@ -354,7 +366,7 @@ export function createTmdbClient({ key, fetchImpl = (...a) => fetch(...a) } = {}
           // With a house list a title whose companies are unknown (the lookup failed, or the reply names none) is in no house: it is not shown either.
           const own = certs[i].companyIds ?? [];
           if (companies.length && !own.some((c) => companies.includes(c))) return;
-          if (ratingPasses(maxContentRating, ratings, rating ?? '')) found.push(toPoster({ ...item, production_companies: own.map((id) => ({ id })) }, src.type, { rating: rating ?? '', names }));
+          if (ratingPasses(maxContentRating, ratings, rating ?? '')) found.push(toPoster({ ...item, tagline: certs[i].tagline, production_companies: own.map((id) => ({ id })) }, src.type, { rating: rating ?? '', names }));
         });
         if (found.length >= size || page >= (Number(reply.total_pages) || 1)) break;
       }
