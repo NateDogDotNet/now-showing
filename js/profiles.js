@@ -7,6 +7,7 @@
 // bundle can raise it. Pure functions, no DOM and no clock: callers pass `date`.
 
 import { cleanLimit, limitInForce, limitLabel, profileOf, slotInForce } from './limit-schedule.js';
+import { seasonInForce, seasonNowPlaying } from './seasons.js';
 import { cleanGenres, cleanKeys, cleanNames, cleanRatings, cleanSource } from './selection.js';
 import { cleanDays, cleanWeighting } from './weighting.js';
 
@@ -112,14 +113,20 @@ export function updateProfile(profiles, id, bundle) {
   return { profiles: profiles.map((p) => (p.id === id ? { id: p.id, name: p.name, ...cleanBundle(bundle) } : p)) };
 }
 
-/** Deletes a profile, unless a slot names it (D117 6): the refusal names the slot by its start time. */
-export function removeProfile(profiles, id, slots) {
+/** Deletes a profile, unless a slot or a season names it (D117 6): the refusal names the slot by its start time and the season by its name. */
+export function removeProfile(profiles, id, slots, seasons) {
   const profile = profiles.find((p) => p.id === id);
   if (!profile) return { error: 'That profile no longer exists.' };
   const using = (Array.isArray(slots) ? slots : []).filter((s) => s && s.profile === id).map((s) => s.start);
-  if (using.length > 0) {
-    const times = using.length === 1 ? `the ${using[0]} slot` : `the ${using.slice(0, -1).join(', ')} and ${using.at(-1)} slots`;
-    return { error: `“${profile.name}” is used by ${times}. Change or remove ${using.length === 1 ? 'that slot' : 'those slots'} first.` };
+  const used = (Array.isArray(seasons) ? seasons : []).filter((s) => s && s.profile === id);
+  if (using.length + used.length > 0) {
+    const listed = (list, word) => (list.length === 1 ? `the ${list[0]} ${word}` : `the ${list.slice(0, -1).join(', ')} and ${list.at(-1)} ${word}s`);
+    const named = used.map((s) => (typeof s.name === 'string' ? s.name.trim() : '')).filter(Boolean);
+    const blank = used.length - named.length;
+    const nameless = blank === 1 ? 'a season with no name' : blank > 1 ? `${blank} seasons with no name` : '';
+    const by = [using.length && listed(using, 'slot'), named.length && listed(named, 'season'), nameless].filter(Boolean).join(' and ');
+    const them = using.length + used.length > 1 ? (used.length === 0 ? 'those slots' : using.length === 0 ? 'those seasons' : 'those') : used.length ? 'that season' : 'that slot';
+    return { error: `“${profile.name}” is used by ${by}. Change or remove ${them} first.` };
   }
   return { profiles: profiles.filter((p) => p.id !== id) };
 }
@@ -151,15 +158,34 @@ export const anyWindow = (settings) =>
  * exactly what readers had before (D101 ruling 5). A slot that names a missing profile, or a clock that is not set, puts no bundle in
  * force: G applies (D120 2) and the other settings are the sheet's. With the household toggle off nothing is applied: slots and profiles
  * are kept, and no profile switches anything (D120 4). While a profile is in force its name is `profileName`, for the empty card.
+ *
+ * A season (R-SEAS-1) is laid here and nowhere else: its name and frame are `seasonName` and `seasonFrameId`. When no slot names a
+ * profile, its profile's bundle is laid as a slot's is (none with the toggle off, none for a missing profile; the source beside a
+ * profile is not used), or, naming no profile, its collection or playlist replaces the household's selection.
+ *
+ * A season only ever switches the now-playing rule on (D260 1): with the toggle on, it is on when any season profile that counts has it on,
+ * and a season's profile laid over the household never takes the household's own rule off.
  */
 export function resolveSettings(settings, date) {
   const limit = limitInForce(settings, date);
   const resolved = { ...settings, maxContentRating: limit };
   const { slot } = slotInForce(settings, date);
-  const profile = slot?.profile === undefined ? null : profileOf(settings, slot.profile);
-  if (!profile) return resolved;
+  let profile = slot?.profile === undefined ? null : profileOf(settings, slot.profile);
+  const season = seasonInForce(settings, date);
+  if (season) {
+    Object.assign(resolved, { seasonName: season.name, seasonFrameId: season.frameId });
+    if (slot?.profile === undefined) {
+      if (season.profile === undefined) {
+        if (season.source) resolved.source = season.source;
+      } else if ((settings.maxContentRating ?? '') !== '') profile = profileOf(settings, season.profile);
+    }
+  }
+  const ownSlotProfile = slot?.profile === undefined ? undefined : profileOf(settings, slot.profile);
+  const ruleOn = (settings.maxContentRating ?? '') !== '' && (seasonNowPlaying(settings, date) || (!ownSlotProfile && boolOf(settings.limitNowPlaying, false)));
+  const rule = ruleOn ? { limitNowPlaying: true } : {};
+  if (!profile) return { ...resolved, ...rule };
   const bundle = cleanBundle(profile);
   delete bundle.maxContentRating; // the limit in force is the profile's limit only through limitInForce; nothing here can raise it
-  return { ...resolved, ...bundle, libraryKey: bundle.libraryKeys[0] || '', libraryName: bundle.libraryNames[0] || '', profileName: profile.name };
+  return { ...resolved, ...bundle, ...rule, libraryKey: bundle.libraryKeys[0] || '', libraryName: bundle.libraryNames[0] || '', profileName: profile.name };
 }
 

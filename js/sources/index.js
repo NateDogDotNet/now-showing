@@ -236,7 +236,7 @@ export const needsSources = (settings) => {
   const list = serverList(settings);
   // Any scoped id in the settings means the multi-server source, whatever the count (D162 1).
   const keysOf = (o) => [...(Array.isArray(o?.libraryKeys) ? o.libraryKeys : []), o?.libraryKey, o?.source?.key];
-  const scopedId = [...keysOf(settings), settings?.staticRatingKey, ...(Array.isArray(settings?.profiles) ? settings.profiles.flatMap(keysOf) : [])].some((k) => splitKey(k).serverId);
+  const scopedId = [...keysOf(settings), settings?.staticRatingKey, ...(Array.isArray(settings?.profiles) ? settings.profiles.flatMap(keysOf) : []), ...(Array.isArray(settings?.seasons) ? settings.seasons.flatMap(keysOf) : [])].some((k) => splitKey(k).serverId);
   return list.length > 1 || !list[0].carried || scopedId;
 };
 

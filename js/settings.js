@@ -5,6 +5,7 @@ import { FRAMES } from './frames.js';
 import { sanitizeSlots } from './limit-schedule.js';
 import { cleanProfiles } from './profiles.js';
 import { parseHHMM } from './schedule.js';
+import { cleanSeasons } from './seasons.js';
 import { belongsTo, cleanGenres, cleanHouses, cleanKeys, cleanNames, cleanRatings, cleanServerId, cleanSource, keyFor, memberBelongsTo, splitKey } from './selection.js';
 import { cleanDays, cleanWeighting } from './weighting.js';
 
@@ -264,6 +265,8 @@ const SCHEMA = {
   limitSlots: [[], (v) => sanitizeSlots(v)],
   // Viewer profiles (R-PROF-1, D117): named bundles of limit, now-playing rule, selection, weighting and frame, at most 6. A slot may name one. Applied on Save, never live-previewed.
   profiles: [[], (v) => cleanProfiles(v)],
+  // Seasons (R-SEAS-1): a collection or playlist, a profile or a frame by date. Applied on Save, never live-previewed.
+  seasons: [[], (v) => cleanSeasons(v)],
 
   // Display protection
   sleepEnabled: [false, bool],
@@ -385,7 +388,7 @@ export function removedServers(before, after) {
 
 /**
  * `settings` without everything that belonged to the servers in `gone` (D157 1, 2): their library keys (also inside profiles), a collection
- * or playlist, and a pin that names them. The pin goes whatever its rating, never re-resolved on another server (D122 1).
+ * or playlist (a season's too; a season left with nothing goes), and a pin that names them. The pin goes whatever its rating, never re-resolved on another server (D122 1).
  */
 export function withoutServers(settings, gone) {
   if (!gone.length) return settings;
@@ -402,6 +405,9 @@ export function withoutServers(settings, gone) {
   const next = prune(settings);
   if (settings.staticRatingKey && mine(settings.staticRatingKey)) Object.assign(next, { staticRatingKey: '', staticTitle: '' });
   if (Array.isArray(settings.profiles)) next.profiles = settings.profiles.map((p) => (p && typeof p === 'object' ? prune(p) : p));
+  if (Array.isArray(settings.seasons)) {
+    next.seasons = cleanSeasons(settings.seasons.map((s) => (s?.source && gone.some((e) => memberBelongsTo(`${s.source.kind}:${s.source.key}`, e)) ? { ...s, source: null } : s)));
+  }
   return next;
 }
 
@@ -610,7 +616,7 @@ export function importWithConnection(text, current = defaults()) {
 // ---- what a Save does to the servers (D156 3, D157 2, 3, 5, 6) ----
 
 /**
- * `settings` with the ids in the selection that belong to `from` (the library keys and a collection or playlist, also inside profiles) moved to
+ * `settings` with the ids in the selection that belong to `from` (the library keys and a collection or playlist, also inside profiles and seasons) moved to
  * `to`: another server's entry (scoped by its id) or the carried one (bare). Ids that belong to neither are left alone.
  */
 function moveSelection(settings, from, to) {
@@ -624,6 +630,7 @@ function moveSelection(settings, from, to) {
   };
   const out = fix(settings);
   if (Array.isArray(settings.profiles)) out.profiles = settings.profiles.map((p) => (p && typeof p === 'object' ? fix(p) : p));
+  if (Array.isArray(settings.seasons)) out.seasons = settings.seasons.map((s) => (s && typeof s === 'object' ? fix(s) : s));
   return out;
 }
 
@@ -643,7 +650,7 @@ function firstEntryChanged(prev, next) {
  * The settings shown while a Save reads who answers at a server (D162 5, D172, D173): every setting that is not a connection key applies
  * at once, the limit first, and the connection keys stay as they were until the reads answer. When the old settings are configured and the
  * first entry of the server list changes, the old selection (the libraries, genres, ratings and the collection or playlist) waits with the
- * connection, and so does the old pin, and so does what each viewer profile draws from, so no poster and no pin of the new selection is drawn from the old server (D165 1, 4; D174 1). A Save that unpins
+ * connection, and so does the old pin, and so does what each viewer profile and each season draws from, so no poster and no pin of the new selection is drawn from the old server (D165 1, 4; D174 1). A Save that unpins
  * applies the unpin at once (D173 1), except when the display would then read unconfigured (D176 1). The pin keeps its exemption from the household limit (D122 1), so nothing here hides it for the limit.
  * Nothing is stored here.
  */
@@ -657,6 +664,9 @@ export function earlySettings(prev, next) {
     // the new server's selection, so it is left out until the settle; a slot naming it gives G meanwhile (D120 2) and shows the held household selection.
     const old = new Map((Array.isArray(prev.profiles) ? prev.profiles : []).map((p) => [p?.id, p]));
     if (Array.isArray(early.profiles)) early.profiles = early.profiles.filter((p) => old.has(p?.id)).map((p) => ({ ...p, ...takeFrom(old.get(p.id), EARLY_PROFILE_SELECTION) }));
+    // A season keeps the collection it had (a new one has none until the settle); its profile and frame apply at once, so no limit waits.
+    const had = new Map((Array.isArray(prev.seasons) ? prev.seasons : []).map((s) => [s?.id, s?.source]));
+    if (Array.isArray(early.seasons)) early.seasons = cleanSeasons(early.seasons.map((s) => ({ ...s, source: had.get(s.id) })));
   }
   // D176 1, which extends D174 2 to every branch: while the reads run the display must stay configured. The old connection with a selection the sheet
   // cleared (the sign-in was set aside), or with a pin-only display unpinned in the same Save, reads as unconfigured and would open the first-run card
@@ -669,7 +679,7 @@ export function earlySettings(prev, next) {
 /** Does the settings object hold any scoped id (the selection, a pin, a profile)? Then it already had more than one server's worth of ids (D162 1, D163 3). */
 function holdsScopedId(s) {
   const keysOf = (o) => [...(Array.isArray(o?.libraryKeys) ? o.libraryKeys : []), o?.libraryKey, o?.source?.key];
-  return [...keysOf(s), s?.staticRatingKey, ...(Array.isArray(s?.profiles) ? s.profiles.flatMap(keysOf) : [])].some((k) => splitKey(k).serverId);
+  return [...keysOf(s), s?.staticRatingKey, ...(Array.isArray(s?.profiles) ? s.profiles.flatMap(keysOf) : []), ...(Array.isArray(s?.seasons) ? s.seasons.flatMap(keysOf) : [])].some((k) => splitKey(k).serverId);
 }
 
 /**
@@ -773,11 +783,14 @@ export async function settleServers(prev, next, readId) {
     // More than one server before this Save (D163 3): the first server's keys leave every profile and none moves onto the new server (D163 1);
     // the main selection moves, as the sheet holds the household's own choice from the new address. One server keeps the 2.4.0 behaviour: the
     // profiles keep their ids as stored (D163 2).
-    const profiles = out.profiles;
+    const { profiles, seasons } = out;
     // The main selection follows the new server only when the household signed in to it in this sheet (a fresh token). A retype saved with the old
     // token, never signed in, leaves the old first server's keys in the main selection too: they go (D163 1).
     out = multi && !freshToken ? withoutServers(out, [before, base]) : moveSelection(out, base, now);
-    if (multi) out.profiles = withoutServers({ profiles }, [before, base]).profiles;
+    if (multi) {
+      out.profiles = withoutServers({ profiles }, [before, base]).profiles;
+      out.seasons = withoutServers({ seasons }, [before, base]).seasons;
+    }
     Object.assign(out, { serverId: another.id, serverCarried: now.carried });
   }
   // `removed`: servers no longer in the list, whose library keys, collection and pin go with them. `gone` adds the first server when it was

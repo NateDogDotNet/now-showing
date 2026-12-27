@@ -617,6 +617,8 @@ test('a lone server that is not the carried one, or any scoped id in the setting
   assert.equal(needsSources(lone), true);
   assert.equal(needsSources(sanitize({ serverUrl: 'http://p', plexToken: 't', libraryKeys: ['@x-1/5'], libraryKey: '@x-1/5' })), true, 'a carried first server that holds a scoped id');
   assert.equal(needsSources(sanitize({ serverUrl: 'http://p', plexToken: 't', staticRatingKey: '@x-1/5' })), true, 'a scoped pin');
+  const season = { id: 's', name: 'S', from: '10-01', to: '10-31', source: { kind: 'collection', key: '@x-1/101', title: 'C' } };
+  assert.equal(needsSources(sanitize({ serverUrl: 'http://p', plexToken: 't', seasons: [season] })), true, "a season's scoped source");
   assert.equal(needsSources(sanitize({ serverUrl: 'http://p', plexToken: 't', libraryKeys: ['1'], libraryKey: '1', staticRatingKey: '42' })), false, 'bare ids: a 2.4.0 household');
 });
 

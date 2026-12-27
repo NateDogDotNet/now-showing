@@ -1,0 +1,21 @@
+/* Seasons in Settings > Household (R-SEAS-1): one bordered row per season, as the time slots; name, what it shows and its frame take a
+   row each, the two days share one, from a phone to a wall display. */
+.season-editor { margin-top: 18px; }
+.season-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 8px; }
+.season-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  align-items: end;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 8px;
+}
+.season-row label { margin-top: 0; min-width: 0; font-size: 13px; color: var(--muted); }
+.season-row input, .season-row select { min-width: 0; width: 100%; box-sizing: border-box; height: 40px; color: var(--text); font-size: 1rem; }
+.season-row label:has(.season-name), .season-row label:has(.season-show), .season-row label:has(.season-frame) { grid-column: 1 / -1; }
+.season-row .season-now { margin: 0; align-self: center; font-weight: 600; }
+.season-row .season-remove { grid-column: 2; height: 40px; justify-content: center; font-size: 14px; }
+.season-row .season-error { grid-column: 1 / -1; margin: 2px 0 0; }
+.season-editor #season-add { margin-top: 8px; }
+.season-editor #season-add:disabled { cursor: not-allowed; }

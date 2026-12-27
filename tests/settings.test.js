@@ -104,7 +104,7 @@ const NEW_DEFAULTS = {
   pixelShift: true, pixelShiftMinutes: 3, frameBrightness: 100, nightDim: false, nightDimStart: '22:00',
   nightDimEnd: '07:00', nightDimLevel: 60, nightDimTarget: 'frame', dailyReload: true, dailyReloadTime: '04:00',
   kioskMode: false, disableShortcuts: false, settingsPinHash: '', settingsPinSalt: '', deviceHelper: false,
-  controlLabels: 'auto', limitSlots: [], showMeta: false, showProgress: true, showPlayer: false, fillMode: 'none', gapFill: 'none',
+  controlLabels: 'auto', limitSlots: [], seasons: [], showMeta: false, showProgress: true, showPlayer: false, fillMode: 'none', gapFill: 'none',
 };
 
 test('defaults table for the new keys', () => {
@@ -1734,4 +1734,46 @@ test('settings saved by 2.5 load with nothing changed but the new keys', () => {
   }
   assert.deepEqual(rest, was);
   assert.equal(settings.profiles[0].frameId, 'marquee-glow');
+});
+
+// ---- seasons (R-SEAS-1) ----
+
+const coll = (key) => ({ kind: 'collection', key, title: 'Spooky' });
+const seasonOf = (id, extra) => ({ id, name: id, from: '10-01', to: '10-31', frameId: '', ...extra });
+
+test('a season follows its server when that is moved or removed', async () => {
+  const seasons = [seasonOf('mine', { source: coll('101') }), seasonOf('jf', { source: coll('@jf-id-1/7') }), seasonOf('jfframe', { source: coll('@jf-id-1/8'), frameId: 'gallery' }), seasonOf('jfprofile', { source: coll('@jf-id-1/9'), profile: 'p1' })];
+  const prev = sanitize({ ...v240(), serverId: 'plex-id', libraryKeys: ['1'], libraryKey: '1', servers: [JF()], seasons });
+  // Removed: its collection goes; a season left with nothing goes.
+  const gone = withoutServers(prev, [serverList(prev)[1]]);
+  assert.deepEqual(gone.seasons.map((s) => [s.id, s.source?.key, s.profile, s.frameId]), [['mine', '101', undefined, ''], ['jfframe', undefined, undefined, 'gallery'], ['jfprofile', undefined, 'p1', '']]);
+  // The first server removed, with two servers: its bare collection goes, the promoted server's stays.
+  const r = await settleServers(prev, afterRemovingFirst(prev, { libraryKeys: [], libraryKey: '' }), noRead);
+  assert.deepEqual(withoutServers(r.next, r.removed).seasons.map((s) => s.id), ['jf', 'jfframe', 'jfprofile']);
+  // More than one server before the Save: the first server is retyped to another, never signed in. Its collection goes, as a profile's keys do.
+  const retype = await settleServers(prev, sanitize({ ...prev, serverUrl: 'http://elsewhere:32400' }), reader({ 'http://elsewhere:32400': 'other-id', [prev.serverUrl]: 'plex-id', [JF().url]: 'jf-id-1' }).read);
+  assert.deepEqual(retype.next.seasons.map((s) => s.id), ['jf', 'jfframe', 'jfprofile']);
+  const signed = await settleServers(prev, sanitize({ ...prev, serverUrl: 'http://elsewhere:32400', plexToken: 'new-token' }), reader({ 'http://elsewhere:32400': 'other-id', [prev.serverUrl]: 'plex-id', [JF().url]: 'jf-id-1' }).read);
+  assert.deepEqual(signed.next.seasons.map((s) => s.id), ['jf', 'jfframe', 'jfprofile']);
+  // One server whose collection moves along as its libraries do: the first server's address changes to another server while a second one is added.
+  const single = sanitize({ ...v240(), libraryKeys: ['1'], libraryKey: '1', seasons: [seasonOf('mine', { source: coll('101') })] });
+  const moved = await settleServers(single, sanitize({ ...single, serverUrl: 'http://moved:32400', plexToken: 'new-token', servers: [JF()] }), reader({ 'http://moved:32400': 'new-id', [single.serverUrl]: 'plex-id', [JF().url]: 'jf-id-1' }).read);
+  assert.deepEqual([moved.next.libraryKeys, moved.next.seasons.map((x) => x.source.key)], [['@new-id/1'], ['@new-id/101']]);
+  // While the reads of a Save run, a season keeps the collection it had (as a profile does); its profile and frame apply at once.
+  const next = sanitize({ ...prev, serverUrl: 'http://elsewhere:32400', seasons: [seasonOf('mine', { source: coll('555'), profile: 'p9' }), seasonOf('new', { source: coll('556') }), seasonOf('newframe', { source: coll('557'), frameId: 'deco' })] });
+  const early = sanitize(earlySettings(prev, next));
+  assert.deepEqual(early.seasons.map((s) => [s.id, s.source?.key, s.profile, s.frameId]), [['mine', '101', 'p9', ''], ['newframe', undefined, undefined, 'deco']]);
+});
+
+test('an exported season is read back', () => {
+  const seasons = [seasonOf('a', { source: coll('101') }), seasonOf('b', { profile: 'p1', frameId: 'gallery' }), seasonOf('c', { profile: 7 }), ...Array.from({ length: 7 }, (_, i) => seasonOf(`s${i}`, { frameId: 'neon' }))];
+  const stored = sanitize({ seasons });
+  assert.equal(stored.seasons.length, 10);
+  assert.deepEqual(fromImport(JSON.stringify(toExport(stored)), defaults()).seasons, stored.seasons);
+  const storage = memoryStorage();
+  save(storage, stored);
+  assert.deepEqual(load(storage).settings.seasons, stored.seasons);
+  assert.equal(stored.seasons[2].profile, false);
+  // A file without the key leaves the display's seasons as they are.
+  assert.deepEqual(fromImport(JSON.stringify({ rotateSeconds: 60 }), stored).seasons, stored.seasons);
 });

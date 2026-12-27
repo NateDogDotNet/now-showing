@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addProfile, bundleOf, checkName, cleanBundle, cleanName, cleanProfiles, describeProfile, MAX_PROFILES, NAME_MAX, removeProfile, renameProfile, resolveSettings, updateProfile } from '../js/profiles.js';
+import { frameInForce } from '../js/frame-choice.js';
 import { limitInForce, profileInForce } from '../js/limit-schedule.js';
+import { selectionOf } from '../js/selection.js';
 import { defaults, fromImport, sanitize, toExport } from '../js/settings.js';
 
 // 2026-01-05 is a Monday; local times, so the cases hold in any timezone.
@@ -243,4 +245,125 @@ test('D122 6: the carry-over floor compare: base G, Kids (G) from 20:00 every da
   assert.equal(r.profileName, 'Kids', 'Sunday\'s R slot does not apply on Monday, so Kids carries over; its limit equals the base, so the slot still wins the tie');
   assert.equal(r.frameId, 'none');
   assert.equal(r.maxContentRating, 'G');
+});
+
+// ---- seasons (R-SEAS-1) ----
+
+const coll = { kind: 'collection', key: '101', title: 'Double Features' };
+const season = (extra = {}) => ({ id: 's1', name: 'Halloween', from: '10-01', to: '10-31', frameId: '', ...extra });
+const oct = (h = 12) => new Date(2026, 9, 5, h, 0); // 2026-10-05 is a Monday
+const household = { ...sheet, genres: [{ key: '11', title: 'Drama' }], houses: [{ key: '', title: 'A24' }], ratings: ['G'], profiles: [kids, adults] };
+
+test('a season lays its collection or profile over the household selection', () => {
+  const laid = resolveSettings({ ...household, seasons: [season({ source: coll })] }, oct());
+  assert.deepEqual(laid.source, coll);
+  assert.deepEqual(selectionOf(laid).source, coll);
+  assert.deepEqual([laid.maxContentRating, laid.ratings, laid.weighting, laid.frameId], ['PG-13', ['G'], 'off', 'marquee-glow'], 'the limit unchanged, the ratings ticked still apply');
+  // With the toggle off the collection still applies (B5); a profile does not.
+  const off = resolveSettings({ ...household, maxContentRating: '', seasons: [season({ source: coll })] }, oct());
+  assert.deepEqual([off.source, off.maxContentRating], [coll, '']);
+  const offProfile = resolveSettings({ ...household, maxContentRating: '', seasons: [season({ profile: 'k', source: coll })] }, oct());
+  assert.deepEqual([offProfile.libraryKeys, offProfile.source, offProfile.maxContentRating, 'profileName' in offProfile], [['9'], null, '', false]);
+  // A profile: its selection, weighting, window, now-playing rule and frame, and the stricter limit (B2); the source beside it is not used (A8).
+  const byProfile = resolveSettings({ ...household, seasons: [season({ profile: 'k', source: coll })] }, oct());
+  assert.deepEqual([byProfile.maxContentRating, byProfile.libraryKeys, byProfile.source, byProfile.weighting, byProfile.noRepeatDays, byProfile.frameId, byProfile.profileName], ['G', ['3'], null, 'unwatched', 7, 'marquee', 'Kids']);
+  assert.deepEqual(byProfile.houses, household.houses, "the production houses stay the household's");
+  // A looser profile does not loosen (B3).
+  const loose = resolveSettings({ ...household, maxContentRating: 'PG', seasons: [season({ profile: 'a' })] }, oct());
+  assert.deepEqual([loose.maxContentRating, loose.libraryKeys, loose.limitNowPlaying], ['PG', ['1'], true]); // never off (D260 1)
+  // A profile that does not exist: the household's selection (B6).
+  const gone = resolveSettings({ ...household, seasons: [season({ profile: 'gone', source: coll })] }, oct());
+  assert.deepEqual([gone.maxContentRating, gone.libraryKeys, gone.source], ['G', ['9'], null]);
+  // Outside its days nothing of it applies.
+  assert.deepEqual(resolveSettings({ ...household, seasons: [season({ profile: 'k' })] }, new Date(2026, 10, 5)), { ...household, seasons: [season({ profile: 'k' })] });
+});
+
+test('a slot profile keeps its own selection in a season', () => {
+  const slots = [{ start: '06:00', profile: 'k' }];
+  for (const extra of [{ source: coll }, { profile: 'a' }]) {
+    const r = resolveSettings({ ...household, limitSlots: slots, seasons: [season({ ...extra, frameId: 'gallery' })] }, oct());
+    assert.deepEqual([r.libraryKeys, r.source, r.weighting, r.profileName, r.seasonFrameId, r.maxContentRating], [['3'], null, 'unwatched', 'Kids', 'gallery', 'G'], JSON.stringify(extra));
+  }
+  // The season's profile still tightens the limit (B4).
+  const tighter = resolveSettings({ ...household, limitSlots: [{ start: '06:00', profile: 'a' }], seasons: [season({ profile: 'k' })] }, oct());
+  assert.deepEqual([tighter.maxContentRating, tighter.libraryKeys, tighter.profileName], ['G', ['1'], 'Adults']);
+  // A slot that names a missing profile: still the slot's, so the season lays no selection.
+  const missing = resolveSettings({ ...household, limitSlots: [{ start: '06:00', profile: 'gone' }], seasons: [season({ source: coll })] }, oct());
+  assert.deepEqual([missing.maxContentRating, missing.source], ['G', null]);
+  // A slot that names a limit lets the season's selection through.
+  assert.deepEqual(resolveSettings({ ...household, limitSlots: [{ start: '06:00', limit: 'R' }], seasons: [season({ source: coll })] }, oct()).source, coll);
+});
+
+test('the season frame is named beside the settings in force', () => {
+  const r = resolveSettings({ ...household, seasons: [season({ frameId: 'gallery' })] }, oct());
+  assert.deepEqual([r.seasonName, r.seasonFrameId, r.frameId, r.libraryKeys], ['Halloween', 'gallery', 'marquee-glow', ['9']]);
+  assert.equal(frameInForce(r, { date: oct() }), 'gallery');
+  // The longer season of the day gives nothing, not even a frame the winner lacks (A5).
+  const lacks = resolveSettings({ ...household, seasons: [season({ id: 'long', from: '09-01', to: '11-30', frameId: 'neon' }), season({ source: coll })] }, oct());
+  assert.deepEqual([lacks.seasonFrameId, frameInForce(lacks, { date: oct() })], ['', 'marquee-glow']);
+  // No frame of its own: the profile's (B2).
+  const own = resolveSettings({ ...household, profiles: [{ ...kids, frameId: 'deco' }], seasons: [season({ profile: 'k' })] }, oct());
+  assert.deepEqual([own.seasonFrameId, frameInForce(own, { date: oct() })], ['', 'deco']);
+  const both = resolveSettings({ ...household, profiles: [{ ...kids, frameId: 'deco' }], seasons: [season({ profile: 'k', frameId: 'neon' })] }, oct());
+  assert.equal(frameInForce(both, { date: oct() }), 'neon', "the season's, else the profile's");
+  const rotating = { ...household, frameRotation: 'daily', frameRotationFrames: ['deco', 'neon'] };
+  assert.equal(frameInForce(resolveSettings({ ...rotating, seasons: [season({ frameId: 'gallery' })] }, oct()), { date: oct() }), 'gallery', 'never the rotation on a season frame day (B11)');
+});
+
+test('a profile that a season uses cannot be deleted', () => {
+  const seasons = [season({ profile: 'k' }), season({ id: 's2', name: 'Easter', profile: 'a' })];
+  assert.deepEqual(removeProfile([kids, adults], 'k', [], seasons), { error: '“Kids” is used by the Halloween season. Change or remove that season first.' });
+  assert.equal(removeProfile([kids, adults], 'k', [], [seasons[0], season({ id: 's3', name: 'Yule', profile: 'k' })]).error, '“Kids” is used by the Halloween and Yule seasons. Change or remove those seasons first.');
+  assert.equal(removeProfile([kids, adults], 'k', [{ start: '06:00', profile: 'k' }], seasons).error, '“Kids” is used by the 06:00 slot and the Halloween season. Change or remove those first.');
+  // A blank name is not written as nothing.
+  const blank = season({ id: 's4', name: '', profile: 'k' });
+  assert.equal(removeProfile([kids, adults], 'k', [], [blank]).error, '“Kids” is used by a season with no name. Change or remove that season first.');
+  assert.equal(removeProfile([kids, adults], 'k', [], [seasons[0], blank]).error, '“Kids” is used by the Halloween season and a season with no name. Change or remove those seasons first.');
+  assert.equal(removeProfile([kids, adults], 'k', [], [blank, { ...blank, id: 's5', name: '  ' }]).error, '“Kids” is used by 2 seasons with no name. Change or remove those seasons first.');
+  assert.deepEqual(removeProfile([kids, adults], 'k', [], [seasons[1]]).profiles, [adults]);
+  assert.deepEqual(removeProfile([kids, adults], 'k', []).profiles, [adults]);
+});
+
+test('without seasons the settings in force are as before', () => {
+  for (const s of [household, { ...household, limitSlots: [{ start: '06:00', profile: 'k' }] }]) {
+    for (const d of [oct(3), oct(7), new Date(1970, 0, 1)]) {
+      const none = resolveSettings(s, d);
+      for (const empty of [[], undefined]) assert.deepEqual(resolveSettings({ ...s, seasons: empty }, d), { ...none, seasons: empty });
+      assert.equal('seasonName' in none || 'seasonFrameId' in none, false);
+    }
+  }
+  assert.deepEqual(resolveSettings(household, oct()), { ...household, maxContentRating: 'PG-13' });
+});
+
+test('a season switches the now-playing rule on and never off', () => {
+  // `kids` has the rule on, `adults` (R here) has it off.
+  const profiles = [kids, { ...adults, maxContentRating: 'R' }];
+  const off = season({ id: 'x', profile: 'a' });
+  const on = season({ id: 'y', profile: 'k' });
+  const december = { id: 'd', name: 'December', from: '12-01', to: '12-31', profile: 'k', frameId: '' };
+  const christmas = { id: 'c', name: 'Christmas', from: '12-20', to: '12-26', profile: 'a', frameId: '' };
+  const xmas = new Date(2026, 11, 24, 12, 0);
+  const table = [
+    // [household's rule, slot's profile, seasons, date, toggle, on?]
+    ['household on, a season with it off', true, null, [off], oct(), 'PG', true],
+    ['household on, December on and a shorter Christmas off', true, null, [december, christmas], xmas, 'PG', true],
+    ['household off, a season that loses the selection has it on', false, null, [december, christmas], xmas, 'PG', true],
+    ['household off, a season with it on', false, null, [on], oct(), 'PG', true],
+    ['household off, a season with it off', false, null, [off], oct(), 'PG', false],
+    ['household off, a season that names no profile', false, null, [season({ source: coll })], oct(), 'PG', false],
+    ['slot on, a season with it off', false, 'k', [off], oct(), 'PG', true],
+    ['slot off, household on, a season with it on that loses to the slot', true, 'a', [on], oct(), 'PG', true],
+    ['slot off, household on, no season has it on', true, 'a', [off], oct(), 'PG', false],
+    ['a season naming a missing profile', false, null, [season({ profile: 'gone' })], oct(), 'PG', true],
+    ['a season whose profile cannot be read', false, null, [season({ profile: false })], oct(), 'PG', true],
+    ['a missing profile under a slot with it off', false, 'a', [season({ profile: 'gone' })], oct(), 'PG', true],
+    ['clock not set, a season elsewhere in the year', false, null, [december], new Date(2020, 5, 1), 'PG', true],
+    ['clock not set, every season has it off', false, null, [christmas], new Date(2020, 5, 1), 'PG', false],
+    ['the household limit off, nothing changes', false, null, [on], oct(), '', false],
+    ['the household limit off, a missing profile', false, null, [season({ profile: 'gone' })], oct(), '', false],
+  ];
+  for (const [what, rule, slot, seasons, date, maxContentRating, want] of table) {
+    const s = { ...household, maxContentRating, limitNowPlaying: rule, profiles, limitSlots: slot ? [{ start: '00:00', profile: slot }] : [], seasons };
+    assert.equal(resolveSettings(s, date).limitNowPlaying, want, what);
+  }
 });

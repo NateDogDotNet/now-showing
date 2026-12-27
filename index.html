@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="css/info-caption.css" />
   <link rel="stylesheet" href="css/transitions.css" />
   <link rel="stylesheet" href="css/qr.css" />
+  <link rel="stylesheet" href="css/seasons.css" />
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -444,6 +445,15 @@
           </div>
           <p id="slot-status" class="slot-status" aria-live="polite"></p>
           <p id="household-help" class="muted small">Posters above the limit are never shown, online or from the offline cache, and unrated titles are hidden too. The exceptions are a poster you pinned and saved, and the title playing right now when "Apply the limit to what's playing right now" is off.</p>
+
+          <div id="season-editor" class="season-editor" role="group" aria-labelledby="season-label">
+            <span id="season-label" class="field-label">Seasons</span>
+            <ul id="season-list" class="season-list"></ul>
+            <p id="season-empty" class="muted small">No seasons.</p>
+            <button type="button" class="btn small" id="season-add">Add a season</button>
+            <p id="season-full" class="muted small" hidden>8 seasons is the most.</p>
+            <p id="season-help" class="muted small">A season shows a collection or playlist, a profile or a frame from its first day to its last, both included, every year. Type a day as month and day, like 10-31; the first day may be later in the year than the last, to run over New Year. When two seasons hold the same day, the shorter one gives the frame and the collection, and every one of their profiles counts for the limit. A season can only make the limit stricter. While “Household with children” is off, a season’s profile is kept but not applied. Seasons apply when you press Save.</p>
+          </div>
         </fieldset>
 
         <fieldset>

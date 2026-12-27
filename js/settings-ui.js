@@ -4,10 +4,11 @@ import { formatMinutes, presetFor, secondsFromMinutes } from './duration.js';
 import { FRAMES, NO_FRAME, CUSTOM_FRAME_ID } from './frames.js';
 import { LANGUAGES } from './artwork.js';
 import { createSource, createSources, DEFAULT_LIBRARY, discoverKey, needsSources, readPlayers, readServerId, signInFlow, sourceOf, validYear } from './sources/index.js';
-import { describeLimitNow, MAX_SLOTS, NO_LIMIT, wasUnreadable } from './limit-schedule.js';
+import { describeLimitNow, MAX_SLOTS, NO_LIMIT, slotInForce, wasUnreadable } from './limit-schedule.js';
 import { createPositionMode } from './position.js';
 import { addProfile, BUNDLE_KEYS, bundleHasSource, bundleOf, checkName, describeProfile, MAX_PROFILES, removeProfile, renameProfile, updateProfile } from './profiles.js';
 import { parseHHMM } from './schedule.js';
+import { isMonthDay, MAX_SEASONS, SEASON_NAME_MAX, seasonsWithEffect } from './seasons.js';
 import { LIMITS } from './ratings.js';
 import { belongsTo, genreRequestValue, genresAreAll, houseRequestValue, housesNarrowAList, memberBelongsTo, offeredRatings, selectionOf } from './selection.js';
 import { addressOf as cleanAddress, defaults, followNames, importWithConnection, isConfigured, MAX_SERVERS, oldTokenMayGo, PLAYER_STATES, playerRows, sanitize, serverList, serversDroppedByTmdbImport, setAllowed, tmdbDroppedByImport, toExport } from './settings.js';
@@ -273,6 +274,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     $('profile-notice').textContent = ''; // "<name> kept" belongs to the last open of the sheet: a Save or Cancel ended it
     renderProfiles();
     renderSlots(s.limitSlots); // before the ratings, which are offered up to the loosest of the limit and the slots
+    renderSeasons(s.seasons);
     sel = selectionOf(s);
     offered = { libraries: [], genres: [], collections: [], playlists: [], counts: {} };
     resetHouses();
@@ -317,6 +319,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     s.maxContentRating = editing || $('household-toggle').checked ? field('maxContentRating').value : '';
     s.limitSlots = readSlots(); // kept whatever the toggle says: with it off they are saved but not applied
     s.profiles = pendingProfiles;
+    s.seasons = readSeasons();
     s.libraryKeys = sel.libraries.map((l) => l.key);
     s.libraryNames = sel.libraries.map((l) => l.name);
     s.libraryKey = s.libraryKeys[0] || '';
@@ -410,9 +413,10 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     select.value = value;
   }
 
-  /** Rebuilds every slot's choices after the profiles changed, keeping each slot's choice. */
+  /** Rebuilds every slot's and season's choices after the profiles changed, keeping each one's choice. */
   function refreshSlotChoices() {
     for (const select of $('slot-list').querySelectorAll('.slot-limit')) fillSlotChoices(select, select.value);
+    refreshSeasonChoices();
     renderRatings();
   }
 
@@ -486,7 +490,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
       startEditing({ id: now.id, name: now.name, bundle: now });
     });
     remove.addEventListener('click', () => {
-      const done = removeProfile(pendingProfiles, profile.id, readSlots());
+      const done = removeProfile(pendingProfiles, profile.id, readSlots(), readSeasons());
       if (done.error) return showProfileError(done.error);
       showProfileError('');
       pendingProfiles = done.profiles;
@@ -631,6 +635,195 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     return slotRefusal;
   }
 
+  // ---- the seasons (R-SEAS-1): rows of name, first and last day, what to show and a frame, held in the list itself until Save ----
+
+  /** The value of a row's "Show" choice for a stored season: its profile (the profile wins over a source), else its source, else none. */
+  const showValueOf = ({ profile, source }) => (profile !== undefined ? `${PROFILE_PREFIX}${profile || ''}` : source ? `${source.kind}:${source.key}` : '');
+
+  /**
+   * The "Show" choices: no change, the profiles, and the collections and playlists the server lists. A chosen profile that is gone (or could not
+   * be read) stays as "Profile: missing"; a chosen collection the server does not list (or could not be read) stays under its stored title.
+   */
+  function fillShowChoices(select, value, title = '') {
+    const group = (label, options) => {
+      const g = Object.assign(document.createElement('optgroup'), { label });
+      g.append(...options);
+      return options.length ? [g] : [];
+    };
+    const listed = (kind, items) =>
+      items.map((item) => {
+        const o = new Option(item.title, `${kind}:${item.key}`);
+        o.dataset.title = item.title;
+        return o;
+      });
+    select.replaceChildren(
+      new Option('No change', ''),
+      ...group('Use a profile', pendingProfiles.map((p) => new Option(`Profile: ${p.name}`, PROFILE_PREFIX + p.id))),
+      ...group('Collections', listed('collection', offered.collections)),
+      ...group('Playlists', listed('playlist', offered.playlists)),
+    );
+    if (value && ![...select.options].some((o) => o.value === value)) {
+      const o = new Option(value.startsWith(PROFILE_PREFIX) ? 'Profile: missing' : title || value.replace(':', ' '), value);
+      o.dataset.title = title;
+      select.append(o);
+    }
+    select.value = value;
+  }
+
+  /** Rebuilds every season's "Show" choices (the profiles or the server's lists changed), keeping each row's choice. */
+  function refreshSeasonChoices() {
+    for (const select of $('season-list').querySelectorAll('.season-show')) fillShowChoices(select, select.value, select.selectedOptions[0]?.dataset.title);
+  }
+
+  let seasonRowCount = 0;
+
+  function seasonRow(season) {
+    const li = document.createElement('li');
+    li.className = 'season-row';
+    li.dataset.id = season.id;
+    const stored = { ...(season.profile === undefined ? {} : { profile: season.profile }), ...(season.source ? { source: season.source } : {}) };
+    li.dataset.stored = JSON.stringify(stored);
+    li.dataset.choice = showValueOf(stored);
+    const labelled = (text, control) => {
+      const label = document.createElement('label');
+      label.append(text, control);
+      return label;
+    };
+    const textBox = (className, value, maxLength) => Object.assign(document.createElement('input'), { type: 'text', className, value, maxLength, autocomplete: 'off', spellcheck: false });
+    const name = textBox('season-name', season.name, SEASON_NAME_MAX);
+    // Month and day are typed: a date control would ask for a year.
+    const from = textBox('season-from', season.from, 5);
+    const to = textBox('season-to', season.to, 5);
+    from.placeholder = to.placeholder = 'MM-DD';
+    const show = document.createElement('select');
+    show.className = 'season-show';
+    fillShowChoices(show, li.dataset.choice, season.source?.title);
+    const frame = document.createElement('select');
+    frame.className = 'season-frame';
+    frame.append(new Option('No change', ''), ...FRAMES.map((f) => new Option(frameText(f), f.id)));
+    frame.value = season.frameId;
+    const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'btn small season-remove', textContent: 'Remove' });
+    const removeName = () => (name.value.trim() ? `Remove the ${name.value.trim()} season` : 'Remove this season');
+    remove.setAttribute('aria-label', removeName());
+    name.addEventListener('input', () => remove.setAttribute('aria-label', removeName()));
+    const now = Object.assign(document.createElement('p'), { className: 'season-now', textContent: 'In force now', hidden: true });
+    const error = Object.assign(document.createElement('p'), { className: 'season-error error', id: `season-error-${++seasonRowCount}`, hidden: true });
+    error.setAttribute('role', 'alert');
+    for (const control of [name, from, to, show, frame]) {
+      control.setAttribute('aria-describedby', error.id);
+      control.addEventListener('input', () => {
+        clearSeasonError(li);
+        clearSeasonRefusal();
+      });
+    }
+    remove.addEventListener('click', () => {
+      li.remove();
+      clearSeasonRefusal();
+      syncSeasons();
+      $('season-add').focus();
+    });
+    li.append(labelled('Name', name), labelled('First day', from), labelled('Last day', to), labelled('Show', show), labelled('Frame', frame), now, remove, error);
+    return li;
+  }
+
+  /** The seasons as the list shows them. A row whose choice was not changed keeps what was stored for it (a missing profile, a source beside a profile). */
+  function readSeasons() {
+    return [...$('season-list').children].map((li) => {
+      const select = li.querySelector('.season-show');
+      const chosen = select.value;
+      let gives = {};
+      if (chosen === li.dataset.choice) gives = JSON.parse(li.dataset.stored);
+      else if (chosen.startsWith(PROFILE_PREFIX)) gives = { profile: chosen.slice(PROFILE_PREFIX.length) };
+      else if (chosen) {
+        const at = chosen.indexOf(':');
+        gives = { source: { kind: chosen.slice(0, at), key: chosen.slice(at + 1), title: select.selectedOptions[0].dataset.title || '' } };
+      }
+      const value = (c) => li.querySelector(c).value.trim();
+      return { id: li.dataset.id, name: value('.season-name'), from: value('.season-from'), to: value('.season-to'), ...gives, frameId: value('.season-frame') };
+    });
+  }
+
+  function syncSeasons() {
+    const rows = $('season-list').children.length;
+    $('season-empty').hidden = rows > 0;
+    const full = rows >= MAX_SEASONS;
+    $('season-add').disabled = full;
+    $('season-add').title = full ? `${MAX_SEASONS} seasons is the most` : '';
+    $('season-full').hidden = !full;
+  }
+
+  function renderSeasons(seasons) {
+    $('season-list').replaceChildren(...seasons.map(seasonRow));
+    syncSeasons();
+  }
+
+  /** Marks the row of every season that holds the day and has an effect, for the SAVED settings. */
+  function syncSeasonNow() {
+    const saved = getSettings();
+    const date = new Date();
+    const ids = new Set(seasonsWithEffect(saved, date, slotInForce(saved, date).slot?.profile !== undefined).map((s) => s.id));
+    for (const li of $('season-list').children) li.querySelector('.season-now').hidden = !ids.has(li.dataset.id);
+  }
+
+  function clearSeasonError(li) {
+    li.querySelector('.season-error').hidden = true;
+    for (const el of li.querySelectorAll('[aria-invalid]')) el.removeAttribute('aria-invalid');
+  }
+
+  let seasonRefusal = false; // the footer shows the season message
+  const SEASON_ATTENTION = 'A season needs your attention. Correct it or remove it.';
+
+  function clearSeasonRefusal() {
+    if (!seasonRefusal || $('season-list').querySelector('[aria-invalid]')) return;
+    $('form-error').textContent = '';
+    seasonRefusal = false;
+  }
+
+  /**
+   * Marks, beside the row, every season Save must refuse: no name, an unreadable day, or nothing that changes. With `daysOnly`, the unreadable
+   * day alone, which Import and Export refuse too: the row would not be read back as it was typed (D260 2). True when there is one.
+   */
+  function markBadSeasons(daysOnly = false) {
+    let first = null;
+    for (const li of $('season-list').children) {
+      clearSeasonError(li);
+      const q = (c) => li.querySelector(c);
+      const [name, from, to, show, frame] = ['.season-name', '.season-from', '.season-to', '.season-show', '.season-frame'].map(q);
+      const fault = !daysOnly && !name.value.trim()
+        ? [name, 'Give this season a name.']
+        : !isMonthDay(from.value.trim())
+          ? [from, 'Type the first day as month and day, like 10-01.']
+          : !isMonthDay(to.value.trim())
+            ? [to, 'Type the last day as month and day, like 10-31.']
+            : !daysOnly && !show.value && !frame.value
+              ? [show, 'This season changes nothing. Choose what to show or a frame, or remove it.']
+              : null;
+      if (!fault) continue;
+      const [control, message] = fault;
+      q('.season-error').textContent = message;
+      q('.season-error').hidden = false;
+      control.setAttribute('aria-invalid', 'true');
+      first ??= control;
+    }
+    first?.focus();
+    seasonRefusal = Boolean(first);
+    return seasonRefusal;
+  }
+
+  /** Refuses (and says why, in the footer too) while a season row would be lost by reading the sheet: for Import and Export. */
+  function refuseUnreadableSeason() {
+    if (!markBadSeasons(true)) return false;
+    $('form-error').textContent = SEASON_ATTENTION;
+    return true;
+  }
+
+  $('season-add').addEventListener('click', () => {
+    const row = seasonRow({ id: `season-${Math.random().toString(36).slice(2, 8)}`, name: '', from: '', to: '', frameId: '' });
+    $('season-list').append(row);
+    syncSeasons();
+    row.querySelector('.season-name').focus();
+  });
+
   /**
    * The line under the household options (visible with the toggle off too): the limit in force now and until when, for the SAVED
    * settings (unsaved edits count after Save), so it starts "Saved:".
@@ -642,6 +835,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     const pinned = saved.staticRatingKey && saved.maxContentRating ? ' The pinned poster stays up whatever the limit; unpin it to apply the limit to it.' : '';
     const line = `Saved: ${text[0].toLowerCase()}${text.slice(1)}${pinned}`;
     if ($('slot-status').textContent !== line) $('slot-status').textContent = line; // a live region is written only when its words change, or a screen reader says it again every second (D106 3)
+    syncSeasonNow();
   }
 
   let slotRefusal = false; // the footer shows the missing-start-time message
@@ -961,6 +1155,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
       select.append(o);
     }
     select.value = value;
+    refreshSeasonChoices();
   }
 
   // ---- TMDB (R-TMDB-1): the pool is one choice from a list, and Discover adds its own years and genre mode; the choice is the library key (js/sources/tmdb.js) ----
@@ -2038,12 +2233,17 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
       err.textContent = $('household-toggle').checked ? 'A time slot has no start time. Set it or remove the slot.' : 'A time slot has no start time. Turn on Household with children to see it, then set the time or remove the slot.';
       return;
     }
+    if (markBadSeasons()) {
+      err.textContent = SEASON_ATTENTION;
+      return;
+    }
     if (s.plexToken && s.serverUrl && !s.libraryKey && !s.source && !s.staticRatingKey) { // a collection or playlist is enough
       err.textContent = 'Choose a library (test the connection to load them).';
       return;
     }
     err.textContent = '';
     slotRefusal = false;
+    seasonRefusal = false;
     original = null;
     cancelSignIn();
     closeSheet();
@@ -2353,6 +2553,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   });
 
   $('export-btn').addEventListener('click', async () => {
+    if (refuseUnreadableSeason()) return;
     const includeSecrets = $('export-secrets').checked;
     if (includeSecrets && !(await requestPin('export the token'))) return; // the file would carry the token
     downloadJson('plex-poster-settings.json', toExport(read(), { includeSecrets }));
@@ -2364,6 +2565,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (refuseUnreadableSeason()) return;
     if (!(await requestPin('import settings'))) return; // the gate sits on the file arriving, not on the button, so a scripted change event is gated too
     try {
       const text = await file.text();
@@ -2430,6 +2632,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
       original = getSettings();
       $('form-error').textContent = '';
       slotRefusal = false;
+      seasonRefusal = false;
       $('test-result').replaceChildren();
       $('first-run-hint').hidden = isConfigured(original);
       form.dataset.serverName = original.serverName;
