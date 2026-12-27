@@ -21,6 +21,41 @@ function decodeWithin(img, ms) {
   return Promise.race([img.decode(), limit]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Calls `done` once, when no fade runs on `node` any more: at a transitionend, or at a look (a missed event, a cancelled transition,
+ * none ever started). The one timed look comes `first` ms from now. A fade it finds running is waited for by that fade's own
+ * `finished` promise, which settles at its end or its cancel, and then looked at again; a paused fade runs. There is no upper limit on
+ * a running fade, and no repeated timer: a page whose clock is driven outruns a CSS fade, and paid for every timed look (D245).
+ * A finished animation that keeps its end state (`fill: 'forwards'`) is no fade: its `finished` has settled, so to wait for it
+ * would look again without end (D246).
+ * Returns the function that stops the watch.
+ */
+function afterFade(node, first, done) {
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    node.removeEventListener('transitionend', onEnd);
+  };
+  const fading = () => node.getAnimations().filter((fade) => fade.playState !== 'finished');
+  const finish = () => {
+    stop();
+    done();
+  };
+  const look = () => {
+    if (stopped) return; // a fade waited for settles also after the watch has ended
+    const fades = fading();
+    if (fades.length) Promise.allSettled(fades.map((fade) => fade.finished)).then(look);
+    else finish();
+  };
+  const onEnd = () => {
+    if (!fading().length) finish(); // an end that is not this fade's (a child's, an earlier one's) finds the fade still running
+  };
+  node.addEventListener('transitionend', onEnd);
+  const timer = setTimeout(look, first);
+  return stop;
+}
+
 export function createDisplay(root = document) {
   const el = {
     stage: root.getElementById('stage'),
@@ -45,17 +80,16 @@ export function createDisplay(root = document) {
   let frame = { src: '', window: NO_FRAME.window, aspect: POSTER_ASPECT };
   let front = 0;
   const objectUrls = new WeakMap();
-  // Which draw owns each layer. A cleanup timer may only touch a layer its own draw still owns:
-  // removing src before a load finishes leaves decode() pending forever, which stalled rotation.
-  const owners = new WeakMap();
-  let drawSeq = 0;
+  // The watch that takes each outgoing layer's image away. A draw that takes the layer back ends it: removing src before a load
+  // finishes leaves decode() pending forever, which stalled rotation, and a watch left on a layer that fades again never ends (D245).
+  const imageWatches = new WeakMap(); // layer -> stop
   let shiftStep = 0;
   let shiftTimer = null;
   let shiftEveryMs = 0;
   let fill = 'none'; // the landscape fill in force: 'none' | 'blur' | 'info' (fillMode on a landscape screen)
   let infoRoom = false; // the empty side is wide enough for the info panel
-  let gapHideTimer = null; // fallback: takes the gap layer away if the tint's transitionend never comes after gapFill was turned off
-  let gapHideCancel = null; // removes the pending transitionend listener of that hide
+  let gapHandBack = null; // stops the watch on a band's fade-out: while it is set the box is still transparent over the fading tint
+  let fitSettings = ''; // the Poster fit and Gap fill of the last layout: a change of either refits the outgoing poster too
   let gapStyle = 'none'; // the gap fill in force: 'none' | 'blur' | 'matte' | 'backdrop' | 'crop' (the gapFill setting; the layer shows only while a band does)
   // Smart crop (R-FILL-3, D233): the detail of each poster, read once from a tiny sample and kept with the layer it was read for (its `src`), so each
   // poster has its own focus and no layout reads the image again. `null` profile: the sample could not be read, and the crop is about the centre.
@@ -147,6 +181,33 @@ export function createDisplay(root = document) {
   }
 
   /**
+   * How `img` is drawn in the planned `box` of the window `win` under the settings: the box with a thin gap closed, the fit, and
+   * the Smart crop focus (the object-position fraction, null when it is not in force). `known`: the image is there to be measured.
+   */
+  function posterShape(img, known, win, box) {
+    let fit = settings.posterFit;
+    let focus = null;
+    const aspect = known ? img.naturalWidth / img.naturalHeight : POSTER_ASPECT;
+    if (settings.gapFill === 'crop' && fit !== 'fill') {
+      // Smart crop (D233 2): the poster covers the window, aligned to its focus. Fit "fill" (stretch) is left as it is.
+      fit = 'cover';
+      focus = known ? focusFor(cropProfileOf(img), win.width / win.height) : { x: 0.5, y: 0.5 };
+    }
+    return { aspect, focus, ...closeGap({ win, box, aspect, fit }) };
+  }
+
+  /** The poster going out keeps the fit it was shown with, until Poster fit or Gap fill changes: then it gets the new result for its own shape. */
+  function refitOutgoing(win, box) {
+    const img = el.layers[1 - front];
+    const now = `${settings.posterFit} ${gapStyle}`;
+    if (now === fitSettings) return;
+    fitSettings = now;
+    const { fit, focus } = gapStyle === 'none' ? { fit: settings.posterFit, focus: null } : posterShape(img, img.naturalWidth > 0, win, box);
+    img.style.setProperty('--poster-fit', fit);
+    if (focus) img.style.objectPosition = `${focus.x * 100}% ${focus.y * 100}%`;
+  }
+
+  /**
    * Fits the poster box to the frame window and shows the gap fill in the bands the poster leaves (D67). A gap under 4 px is
    * closed, never filled: a contained poster grows evenly about its centre until it meets the window, and is cropped a few pixels
    * only when the box's own bands are under 4 px. Returns the box to use.
@@ -167,15 +228,9 @@ export function createDisplay(root = document) {
       const win = posterBox({ stageW, stageH, win: frame.window });
       const img = el.layers[front];
       const known = img.classList.contains('active') && img.naturalWidth > 0;
-      const aspect = known ? img.naturalWidth / img.naturalHeight : POSTER_ASPECT;
-      if (want === 'crop' && fit !== 'fill') {
-        // Smart crop (D233 2): the poster covers the window, aligned to its focus. Fit "fill" (stretch) is left as it is.
-        fit = 'cover';
-        focus = known ? focusFor(cropProfileOf(img), win.width / win.height) : { x: 0.5, y: 0.5 };
-      }
-      const closed = closeGap({ win, box, aspect, fit });
-      out = closed.box;
-      fit = closed.fit;
+      const shape = posterShape(img, known, win, box);
+      const { aspect } = shape;
+      ({ box: out, fit, focus } = shape);
       open = gapLayerOpen(want, gapBands({ win, box: out, aspect, fit }));
       art = gapFillKind({ style: want, poster: shownPoster, loaded: backdropHeld !== null }) === 'backdrop';
       if (wantsBackdrop({ style: want, poster: shownPoster, open }) && backdropAsked !== shownPoster) {
@@ -212,33 +267,22 @@ export function createDisplay(root = document) {
     // The layer stays in the page while the style is on; its tint fades with the poster (css/app.css), so a poster with no band
     // fades it out and one with a band fades it in, instead of either switching at once. Its black window stays opaque to the
     // end of the fade, and the poster box stays transparent over it, so nothing behind the window (the landscape backdrop) shows.
-    clearTimeout(gapHideTimer);
-    if (gapHideCancel) gapHideCancel();
     el.gap.classList.toggle('open', open);
     if (want !== 'none') el.gap.hidden = false;
-    if (open) {
-      el.box.classList.add('gap-open');
-    } else if (want !== 'none' ? el.box.classList.contains('gap-open') : !el.gap.hidden) {
-      // No band now (a poster with none, or the style turned off): the tint fades out first, and the box stays transparent over the
-      // layer until that fade ends, so the dim band does not snap to black. Then the box takes its black back, and the layer
-      // goes too when the style is off. The end is the tint's own transitionend for opacity; the timer only covers a missed event.
-      // Either one cancels the other, and the next pass cancels both.
-      const tint = el.gap.firstElementChild;
-      const done = () => {
-        if (gapHideCancel) gapHideCancel();
-        if (want === 'none') el.gap.hidden = true;
+    // No band now (a poster with none, or the style turned off): the tint fades out first, and the box stays transparent over the
+    // layer until that fade ends, so the dim band does not snap to black. Then the box takes its black back, and the layer
+    // goes too when the style is off. A later layout leaves the watch as it is (its time counts from the change); a band cancels it.
+    if (!open && (want !== 'none' ? el.box.classList.contains('gap-open') : !el.gap.hidden)) {
+      const fade = settings?.crossfadeMs ?? 0;
+      gapHandBack ||= afterFade(el.gap.firstElementChild, fade + 500, () => {
+        gapHandBack = null;
+        if (gapStyle === 'none') el.gap.hidden = true;
         el.box.classList.remove('gap-open');
-      };
-      const onEnd = (e) => {
-        if (e.target === tint && e.propertyName === 'opacity') done();
-      };
-      tint.addEventListener('transitionend', onEnd);
-      gapHideCancel = () => {
-        tint.removeEventListener('transitionend', onEnd);
-        clearTimeout(gapHideTimer);
-        gapHideCancel = null;
-      };
-      gapHideTimer = setTimeout(done, (settings?.crossfadeMs ?? 0) + 500);
+      });
+    } else {
+      gapHandBack?.();
+      gapHandBack = null;
+      if (open) el.box.classList.add('gap-open');
     }
     return { box: out, fit, focus };
   }
@@ -373,9 +417,11 @@ export function createDisplay(root = document) {
       height: `${box.height}px`,
     });
     el.box.style.setProperty('--poster-fit', fit);
+    el.layers[front].style.setProperty('--poster-fit', fit); // a layer's own wins over its box's, so the poster going out keeps its own
     // Smart crop aligns the poster on screen to its own focus; the poster fading out keeps the one it was shown with. Off, both are back at the centre.
     if (focus) el.layers[front].style.objectPosition = `${focus.x * 100}% ${focus.y * 100}%`;
     else el.layers.forEach((layer) => layer.style.removeProperty('object-position'));
+    refitOutgoing(posterBox({ stageW: width, stageH: height, win: frame.window }), planned);
     rootStyle.setProperty('--fade-ms', `${settings.crossfadeMs}ms`);
     layoutFill(width, height, sideways ? window.innerHeight : window.innerWidth, sideways ? window.innerWidth : window.innerHeight, visibleRight({ stageW: width, box }));
     return box;
@@ -475,8 +521,8 @@ export function createDisplay(root = document) {
       const next = el.layers[1 - front];
       const prev = el.layers[front];
       const url = image instanceof Blob ? URL.createObjectURL(image) : image;
-      owners.set(next, ++drawSeq); // from here no earlier draw's timer may clear this layer
-      const stale = objectUrls.get(next); // its earlier draw's timer will now skip it, so release here
+      imageWatches.get(next)?.(); // from here no earlier draw's cleanup may clear this layer
+      const stale = objectUrls.get(next); // its earlier draw's cleanup will now skip it, so release here
       if (stale) {
         URL.revokeObjectURL(stale);
         objectUrls.delete(next);
@@ -514,14 +560,12 @@ export function createDisplay(root = document) {
 
       const old = objectUrls.get(prev);
       if (old) {
-        const owner = owners.get(prev);
-        setTimeout(() => {
-          if (owners.get(prev) === owner && !prev.classList.contains('active')) {
-            URL.revokeObjectURL(old);
-            objectUrls.delete(prev);
-            prev.removeAttribute('src');
-          }
-        }, (settings?.crossfadeMs ?? 0) + 200);
+        // The image goes when its own fade has ended, not at a time: a slow device may still be fading it.
+        imageWatches.set(prev, afterFade(prev, (settings?.crossfadeMs ?? 0) + 200, () => {
+          URL.revokeObjectURL(old);
+          objectUrls.delete(prev);
+          prev.removeAttribute('src');
+        }));
       }
     },
 

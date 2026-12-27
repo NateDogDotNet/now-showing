@@ -208,7 +208,9 @@ export function createPosterCache({ storage, limit = DEFAULT_LIMIT, caches = glo
       const at = now();
       const list = readIndex().filter((e) => known(e.ratingKey) && !expired(e, at) && allows(maxContentRating, e.contentRating) && entryInSelection(e, selection, maxContentRating)); // an expired TMDB entry is never shown, offline included (D210 7)
       const pool = list.length > 1 ? list.filter((e) => e.ratingKey !== excludeKey) : list;
-      for (const meta of pool.sort(() => Math.random() - 0.5)) {
+      // Each draw takes one of the entries not yet tried, all equally likely, so a missing image favours no neighbour (D242).
+      while (pool.length) {
+        const [meta] = pool.splice(Math.floor(Math.random() * pool.length), 1);
         const blob = await this.get(meta.ratingKey);
         if (blob) return { poster: { ...meta, source: 'cache' }, blob };
       }

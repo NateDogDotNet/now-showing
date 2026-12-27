@@ -106,9 +106,11 @@ export function createEngine({ client, getSettings, now = () => Date.now(), rand
     const posters = settled.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
     if (failed && !posters.length) {
       // With several servers every one that failed is named, not only the first library's: the messages of each (they name their server) are joined.
-      const reasons = settled.filter((r) => r.status === 'rejected').map((r) => r.reason);
+      // Servers are told in the order of the server list (serverSlot), not the order their libraries were chosen in.
+      const reasons = settled.filter((r) => r.status === 'rejected').map((r) => r.reason).sort((a, b) => (a?.serverSlot ?? 0) - (b?.serverSlot ?? 0));
       const messages = [...new Set(reasons.map((e) => e?.serverMessage ?? e?.message).filter(Boolean))]; // a several-server source gives the message with its server named (serverMessage), as the Settings line says it
-      if (client.multi && messages.length > 1) throw Object.assign(new Error(messages.join(' ')), { kind: failed.reason?.kind, ...(failed.reason?.status ? { status: failed.reason.status } : {}) });
+      const severalServers = new Set(reasons.map((e) => e?.serverSlot)).size > 1; // then a sentence shared by two keeps its name in front
+      if (client.multi && (messages.length > 1 || severalServers)) throw Object.assign(new Error(messages.join(' ')), { kind: failed.reason?.kind, ...(failed.reason?.status ? { status: failed.reason.status } : {}) });
       throw failed.reason;
     }
     partialNow = partialNow || Boolean(failed);

@@ -139,7 +139,7 @@ The 2.4.1 follow-ups (D171). Version 2.4.2 is on `main`, merged on 2026-11-05 fr
 - **A Save that changes the first server (R-SRC-4)**: while it reads who answers at the new first server, the display keeps the old selection, the old pin and each profile's selection. The limit and every other setting apply at once. An unpin applies at once, except where it would leave the display unconfigured. The first-run card never opens while a Save settles (D172 to D176).
 - **One rule for the old sign-in**: one shared rule decides when the old token may go, for Save and for Test connection, with no change in behaviour. Households see nothing new (D165 3, D177, D178).
 - **With every server down**: the empty card names each server once, as the Settings line does, with or without a genre (D165 4, D179 1, 3). The same holds when two or more servers fail and the rest return no posters; with one server down and the rest empty, the card keeps that server's own message, as before. In the server list, focus stays on the same server's Remove button when the list redraws, and after a Remove it goes to "Add a server" when that shows (D168 2, D179 2).
-- **Still open** at the time of 2.4.2: the status pill names server types while the card names servers; at rotation 90 the first Remove button that Open settings focuses sits behind the sheet's footer (D179 4); `addressOf` is not yet idempotent (D178 2). The first two are dealt with in 2.4.3 (see "Done in 2.4.3"); the third is still open.
+- **Still open** at the time of 2.4.2: the status pill names server types while the card names servers; at rotation 90 the first Remove button that Open settings focuses sits behind the sheet's footer (D179 4); `addressOf` is not yet idempotent (D178 2). The first two are dealt with in 2.4.3 (see "Done in 2.4.3"); the third was found already done when 2.5.3 looked at it (see "Done in 2.5.3").
 - **Version**: 2.4.2 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice stays at 2.4.1.
 
 ## ✅ Done in 2.4.3 (run 12, on `main`)
@@ -244,6 +244,22 @@ The kiosk pointer and two more Gap fill choices (run 14, D231). Version 2.5.2 is
 - **Not confirmed (verify)**: backdrop art on real Plex, Jellyfin, Emby and TMDB (section N of `docs/validation/real-server-extended.md`); Smart crop on real posters; and the owner's own look at the kiosk with `unclutter` running (D236 5).
 - **Version**: 2.5.2 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice stays at 2.5.0.
 
+## ✅ Done in 2.5.3 (on the branch `2.5.3`, not yet on `main`)
+
+The loose ends of 2.5.2 and of runs 11 and 12 (run 15, D241, D242). There is no pull request, tag or GitHub release (D13, D79). It is tested against mock servers only. The "What's new" notice stays at 2.5.0.
+
+- **Late fades (R-FILL-3)**: a gap band's fade-out is waited for however late it runs, with no upper limit, so a slow device no longer sees the band snap to black. A missed end is noticed at most 500 ms after the fade ends; when no fade runs (none started, or it was cancelled) the band is handed back at most 500 ms after the app looks, and the first look comes no later than the cross-fade time plus 500 ms after the change. The outgoing poster's image stays until its own fade has ended. Under reduced motion the band still fades.
+- **The outgoing poster's fit**: a poster that is fading out keeps its own fit, so "Fit inside window" no longer turns into "cover" during a change. A change of Poster fit or Gap fill during the fade gives each poster the new setting's result for its own shape.
+- **Offline posters are drawn evenly** among those that can be drawn; the old draw favoured some.
+- **A named server is called by its name** where a failure is told (the status pill, the empty card and its notice), also in a household of one.
+- **Every PIN prompt says what it is for** ("Enter PIN to open Settings", and so on).
+- **The position tool**: with a saved PIN, Done and Escape ask for it before Settings comes back, and cancelling the prompt goes back to the tool.
+- **The first server's stored address** is cleaned on load.
+- **Closed because the code already did it**: the `addressOf` entry (idempotent since 2.4.3) and the focus ring entry (the control that Open settings focuses today shows its ring).
+- **Tests that failed by chance (two)**: the offline draw behind one was unfair and is fixed (above); the device helper's tests were too strict about time.
+- **Version**: 2.5.3 in `sw.js`, `js/main.js`, `package.json` and `package-lock.json`. The "What's new" notice stays at 2.5.0.
+- **Not confirmed (verify)**: the fades on a real slow device (row V1-N14 of `docs/validation/real-server-extended.md`).
+
 ## 🧭 Suggested order
 
 Ordered by what each item needs first, not by size (D53). Each entry below also states its own place.
@@ -258,7 +274,7 @@ Ordered by what each item needs first, not by size (D53). Each entry below also 
 
 ## ⏭ Next
 
-2.2.0 to 2.5.2 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above); nothing else is in progress. The next feature follows the suggested order:
+2.2.0 to 2.5.2 are on `main` (see the "Done in 2.2", "Done in 2.3", "Done in 2.3.1", "Done in 2.4", "Done in 2.4.1", "Done in 2.4.2", "Done in 2.4.3", "Done in 2.4.4", "Done in 2.4.5", "Done in 2.4.6", "Done in 2.4.7", "Done in 2.4.8", "Done in 2.5", "Done in 2.5.1" and "Done in 2.5.2" sections above). 2.5.3 is on its branch, not yet on `main` (see "Done in 2.5.3"), and run 15 (D241) goes on with 2.6.0 and later. The next feature follows the suggested order:
 
 1. **3.0, Browse first mode** (see the suggested order above), or one of the 2.4.x items listed below as still ahead, whichever the owner picks.
 
@@ -282,14 +298,11 @@ The Gap fill setting ships with **Off**, **Dimmed blurred poster**, **Colour mat
 - **A face and title detector for Smart crop:** Smart crop (2.5.2) cuts about detail and colour only. It does **not** keep the title or faces in view, and it never checks for a title's text. A crop that does needs a detector; how well one runs on a Pi is (verify).
 - **Constraints that carry over:** a fill is dimmer than the poster and does not light more of an OLED than the poster would; it moves with pixel shift and changes with the poster's transition.
 
-### Open items from 2.5.2 (D234 4, D235 5, D238 5)
+### Open items from 2.5.2 (D238 5)
 Found in run 14 and not changed in it.
 
-- **The fade-end fallback timer:** `js/display.js` ends a band's fade by a fallback timer (cross-fade time + 500 ms from the class change) in case the `transitionend` event is missed. On a device that stalls for over half a second, the fade-out can end early (D234 4).
-- **Fit inside, then cover, during a fade:** when a poster change starts, the outgoing poster can switch from "fit inside" to "cover" for the length of the fade (`closeGap` in `js/display.js`; D235 5). It is older than 2.5.2.
 - **Smart crop's focus rule:** the focus goes from the centre straight to an edge once the detail is uneven enough. It is fixed per poster, so nothing moves on screen; whether real posters want a gentler rule is open. The 1 % aspect tolerance is measured on the small sample, not the full image, and was not checked on real posters (D238 5).
 - **Backdrop art offline and on a Pi:** the art is not kept in the offline cache (a poster from the cache shows the blur). How smooth a real Raspberry Pi runs with Backdrop art and Smart crop is not measured.
-- **Two flaky tests:** `tests/device-helper.test.js` ("a group whose only remaining members are zombies counts as gone") fails about 1 run in 4 on a loaded host, and `tests/poster-cache.test.js` (the random selection case near line 514) failed once in about 40 runs. The causes were not looked for.
 
 ## 🔜 Ideas
 
@@ -506,9 +519,8 @@ Optional, whenever a Pi is at hand; 2.1 was closed without it (D79). The real-se
 
 ### Open follow-ups
 
-Left open by runs 11 and 12; none changes the limit in force.
+Left open by runs 11, 12 and 15; none changes the limit in force.
 
-- **`addressOf` is not idempotent** (`"http://jf:8096 /"` becomes `"http://jf:8096 "`, then `"http://jf:8096"`), and whether the first server's stored `serverUrl` is cleaned with `addressOf` on load is undecided (D178 2, D183 3).
-- **A single named server:** the all-down card says the server's own words when one server, or several that share a name, fail, so the status pill cannot say the name in a one-server household (D183 1, 3).
-- **A focus ring after a pointer click** on the control that Open settings focuses (D183 3).
-- **Allowed devices and Play now:** the PIN prompt does not say what it is for; Settings opened while the position tool is active resumes without the PIN (older code); a check with a real screen reader (D188 5).
+- **Allowed devices and Play now:** a check with a real screen reader (D188 5).
+- **Browser specs near the runner's limit:** `play-now` and `jellyfin` take about 180 s or more on a loaded devbox (D244); split the ones that take more than 120 s on a quiet host.
+- **The card after several failures:** When several servers fail in different ways, the card's buttons follow the order of the chosen libraries and its sentences the order of the server list.

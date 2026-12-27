@@ -573,7 +573,7 @@ selCase('25 a failed request (server down) is not an empty result: the poster st
   await page.uncheck('#household-toggle');
   await page.check('#rating-list input[value="NC-17"]');
   await mock.down();
-  const failed = page.waitForEvent('console', { predicate: (m) => /Could not reach Plex|Plex did not respond/.test(m.text()), timeout: 15000 });
+  const failed = page.waitForEvent('console', { predicate: (m) => /Could not reach Mock Plex|Mock Plex did not respond/.test(m.text()), timeout: 15000 });
   await saveSettings(page);
   await failed;
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));

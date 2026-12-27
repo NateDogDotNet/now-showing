@@ -28,7 +28,7 @@ import { createSleepControl, playbackMatters } from './sleep-control.js';
 import { createTvPower, DIAG_TEMP_MS } from './tv-power.js';
 import { actionButton, clientId as getClientId, createLog, formatDuration, safeStorage, sleep, toast } from './util.js';
 
-export const VERSION = '2.5.2';
+export const VERSION = '2.5.3';
 
 const carriedPlayback = takeCarriedPlayback();
 
@@ -509,7 +509,7 @@ async function runFix(id) {
   if (id === 'test') return requestSettings({ test: true });
   if (id === 'diagnostics') return requestDiagnostics();
   // A saved setting changes only behind the PIN, like every other route to one. It saves, rebuilds the pool request and ticks.
-  if (id === 'unwatched' && (await pinGate.requestPin())) return applySettings({ ...state.settings, unwatchedOnly: false });
+  if (id === 'unwatched' && (await pinGate.requestPin('change this setting'))) return applySettings({ ...state.settings, unwatchedOnly: false });
 }
 
 // ---------- UI state ----------
@@ -602,15 +602,12 @@ let lastSettled = null; // what the last Save did to the servers: { settled, bef
 /** A server as people read it: its name, else its type's label. */
 const serverNameOf = (entry) => entry.name || signInFlow({ serverType: entry.type }).label;
 /**
- * What the status pill and the limited empty card call the servers while any is down (D183 1), as a list. With two or more different names it is the
- * servers' names ("Den", "Attic"; a name two servers share once); otherwise it is the server types, as 2.4.2 said them ("Plex", "Plex and Jellyfin").
+ * What the status pill and the limited empty card call the servers while any is down (D242 5), as a list in the stored order: each server's
+ * name, else its type ("Plex"), a name two servers share once. TMDB is "TMDB", whatever server name is still stored.
  */
 function serverNames() {
-  const list = serverList(state.settings);
-  const names = [...new Set(list.map(serverNameOf))];
-  if (names.length > 1) return names;
-  const labels = [...new Set(list.map((e) => signInFlow({ serverType: e.type }).label))];
-  return labels.length ? labels : [signIn().label];
+  const names = [...new Set(serverList(state.settings).map((e) => (e.type === 'tmdb' ? signInFlow({ serverType: e.type }).label : serverNameOf(e))))];
+  return names.length ? names : [signIn().label];
 }
 const serverLabels = () => joinNames(serverNames());
 const joinNames = (names) => (names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
@@ -818,7 +815,7 @@ const pinGate = createPinGate({ dialog: $('pin-dialog'), storage, getSettings: (
  * never reaches the sheet, let alone storage, without the PIN.
  */
 async function requestSettings(options = {}) {
-  if (!settingsUI.isOpen && !(await pinGate.requestPin())) return; // cancelled: a token the card earned stays pending (below)
+  if (!settingsUI.isOpen && !(await pinGate.requestPin('open Settings'))) return; // cancelled: a token the card earned stays pending (below)
   if (settingsUI.isOpen) {
     // Open already, or opened a moment ago by another request that shared this PIN prompt: act on the open sheet.
     if (options.signIn) settingsUI.startSignIn();
@@ -838,7 +835,7 @@ async function requestSettings(options = {}) {
 
 /** Opens Diagnostics, after the PIN when one is set. */
 async function requestDiagnostics() {
-  if (await pinGate.requestPin()) openDiagnostics();
+  if (await pinGate.requestPin('open Diagnostics')) openDiagnostics();
 }
 
 const settingsUI = createSettingsUI({
@@ -928,7 +925,7 @@ const playNow = createPlayNow({
   getStoredLimit: storedLimit,
   getAllowed: storedAllowed,
   getPageAllowed: () => state.settings.allowedPlayers,
-  requestPin: pinGate.requestPin,
+  requestPin: () => pinGate.requestPin('use Play now'),
   cancelPin: () => pinGate.prompt.cancelVerify(),
   readPlayers: () => readPlayers(state.settings, { clientId: clientIdValue }),
   savedPosition: (poster) => client.savedPosition({ id: poster.ratingKey, key: poster.playKey }),

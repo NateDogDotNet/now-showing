@@ -98,10 +98,11 @@ export function keyToChange(key, shiftKey, current, rotation = 0) {
  *   avoid             elements the bar must not overlap (the stage, the poster box, the frame); default [stage]
  *   read()            { offsetX, offsetY, scale, rotation } as the sheet currently has them (previewed values included)
  *   write(change)     applies { offsetX?, offsetY?, scale? } to the sheet's fields and the live preview
+ *   confirm()         asked on Done or Escape; resolves true when the mode may be left
  *   onDone()          called after the mode has been left (Done, or Escape)
  * While it is on, `body.positioning` is set: css hides the controls and main.js ignores its shortcut keys.
  */
-export function createPositionMode({ bar, doneButton, surface, stage, avoid = [stage], read, write, onDone }) {
+export function createPositionMode({ bar, doneButton, surface, stage, avoid = [stage], read, write, confirm, onDone }) {
   let active = false;
   let drag = null; // { id, x, y, offsetX, offsetY }: the press that is being dragged, with the offsets it started from
 
@@ -128,14 +129,21 @@ export function createPositionMode({ bar, doneButton, surface, stage, avoid = [s
   }
 
   function onPointerEnd(e) {
-    if (!drag || e.pointerId !== drag.id) return;
+    if (drag && e.pointerId === drag.id) endDrag();
+  }
+
+  function endDrag() {
+    if (!drag) return;
     drag = null;
     document.body.classList.remove('dragging');
     schedulePlace(); // the poster may now be under the bar
   }
 
   function onKeyDown(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // A dialog over the tool (the PIN prompt) has the keys: its digits, arrows and Escape are not the poster's.
+    if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
+    // A held key asks once: repeats of Escape, or of an Enter that left the prompt's Cancel for Done, do nothing.
+    if (e.repeat && (e.key === 'Escape' || e.key === 'Enter')) return e.preventDefault();
     if (e.key === 'Escape') {
       e.preventDefault();
       finish();
@@ -259,7 +267,11 @@ export function createPositionMode({ bar, doneButton, surface, stage, avoid = [s
     });
   }
 
-  function finish() {
+  /** Done or Escape. The mode stays on behind `confirm` (the PIN prompt), so a refusal is back in it. */
+  async function finish() {
+    endDrag(); // a drag still held must not move the poster behind the prompt
+    const ok = await confirm();
+    if (!ok) return doneButton.focus();
     stop();
     onDone();
   }

@@ -7,7 +7,7 @@
 //
 // What an adapter object holds (every member below, and nothing else). Items keep their server's own ids: a poster's
 // `ratingKey` is the server's id, stored as it is (the offline cache, the pinned poster and the no-repeat history key on it).
-//   label                                 the server's name as people read it ("Plex"); the screens read the same word from
+//   label                                 the server's name, or its type when it has none ("Plex"); the screens read the same word from
 //                                         signInFlow(settings).label, because an unconfigured display has no adapter yet
 //   identity()                            { name, version, machineIdentifier }; succeeds only when the URL and sign-in are good
 //   publicIdentity()                      the same, read WITHOUT the token (D157 3, D160 1): Plex's `GET /identity`, Jellyfin's and Emby's
@@ -66,7 +66,7 @@
 // Errors an adapter throws are SourceErrors (js/sources/errors.js) whose `kind` is one of KINDS; createSource itself adds 'config'.
 // What a kind leads to on screen (js/main.js): 'auth' is an answer, not an outage: with no poster on screen the empty card says what
 // is wrong and offers "Sign in again"; with one on screen the card stays away, and only a refresh somebody asked for shows a toast with the button. Every other kind counts as the server not
-// answering: the status pill reads "Can't reach <label>" (or "Offline" when the browser is offline) and cached posters rotate; 'network' and 'timeout' also offer Diagnostics and "Test connection"; 'http', 'parse' and 'config' offer no button.
+// answering: the status pill reads "Can't reach <the server's name, or its type when it has none>" (or "Offline" when the browser is offline) and cached posters rotate; 'network' and 'timeout' also offer Diagnostics and "Test connection"; 'http', 'parse' and 'config' offer no button.
 // The kind 'empty' is not a SourceError kind: the engine raises it itself when nothing can be drawn.
 // Play now (R-PLAY-1, D191, D192 4) is the Plex adapter's alone (PLEX_ONLY_MEMBERS below, ordinary members of it); Jellyfin and Emby have none of them, and the
 // source over several servers routes them by the poster's id and throws an error of kind 'config' for a poster of one of them:
@@ -101,11 +101,49 @@ export const serverTypeOf = (settings) => settings?.serverType || 'plex';
 const unknownType = (type) => new SourceError(`Unknown server type "${type}".`, { kind: 'config' });
 
 /**
+ * An adapter's error as the household is told it: the type's word in its own message ("Plex") becomes the server's name, which is text and
+ * never a replacement pattern. `ownMessage` keeps the adapter's words, so an error passed through twice says the same.
+ */
+function callBy(error, label, name) {
+  if (error && typeof error === 'object') {
+    error.ownMessage ??= String(error.message);
+    error.message = error.ownMessage.replace(label, () => name);
+  }
+  return error;
+}
+
+/** The members whose failures reach the empty card and the notice. Settings' Test connection uses others and keeps its own words. */
+const TOLD_MEMBERS = ['sessions', 'pool', 'sourceItems', 'item'];
+
+const calledByName = (source, name) => ({
+  ...source,
+  ...Object.fromEntries(
+    TOLD_MEMBERS.map((member) => [
+      member,
+      async (...args) => {
+        try {
+          return await source[member](...args);
+        } catch (error) {
+          throw callBy(error, source.label, name);
+        }
+      },
+    ]),
+  ),
+});
+
+/**
  * The adapter for the settings' `serverType`, built from the connection settings (`serverUrl`, and `plexToken`, which holds the access
  * token of either server type). `clientId` names this display to the server and `version` is the app's version (the Jellyfin header
- * carries it); `fetchImpl` stands in for fetch in tests. An unknown type throws a SourceError of kind 'config'.
+ * carries it); `fetchImpl` stands in for fetch in tests. An unknown type throws a SourceError of kind 'config'. A server with a stored
+ * name is called by it where a failure is told (D242 5); TMDB has none.
  */
-export function createSource(settings, { clientId, fetchImpl, version } = {}) {
+export function createSource(settings, options = {}) {
+  const source = adapterFor(settings, options);
+  const name = serverTypeOf(settings) === 'tmdb' ? '' : settings?.serverName;
+  return name ? calledByName(source, name) : source;
+}
+
+function adapterFor(settings, { clientId, fetchImpl, version }) {
   const type = serverTypeOf(settings);
   if (type === 'plex') return createPlexClient({ serverUrl: settings?.serverUrl, token: settings?.plexToken, clientId, fetchImpl });
   if (type === 'jellyfin') return createJellyfinClient({ serverUrl: settings?.serverUrl, token: settings?.plexToken, clientId, version, fetchImpl });
@@ -227,8 +265,20 @@ export function createSources(settings, opts = {}) {
   const nameOf = (m) => m.entry.name || m.source.label;
   /** An error's message with the server named once: the adapter's own words ("Could not reach Plex") say the server's label, which becomes the server's name. */
   const named = (m, error) => {
-    const message = String(error?.message ?? error);
-    return message.includes(m.source.label) ? message.replace(m.source.label, nameOf(m)) : `${nameOf(m)}: ${message}`;
+    const message = String(error?.ownMessage ?? error?.message ?? error);
+    return message.includes(m.source.label) ? message.replace(m.source.label, () => nameOf(m)) : `${nameOf(m)}: ${message}`;
+  };
+  /** A failed call on one server as the engine passes it on: its own message names the server; `serverMessage` is for when several fail, `serverSlot` for their order. */
+  const told = async (m, call) => {
+    try {
+      return await call();
+    } catch (error) {
+      if (error && typeof error === 'object') {
+        error.serverMessage = named(m, error);
+        error.serverSlot = members.indexOf(m);
+      }
+      throw callBy(error, m.source.label, nameOf(m));
+    }
   };
   const owner = (id) => usable.find((m) => belongsTo(id, m.entry)) || null;
   const scoped = (m, p) => (m.entry.carried ? p : { ...p, ratingKey: keyFor(m.entry, p.ratingKey), thumb: keyFor(m.entry, p.thumb), ...(p.backdrop ? { backdrop: keyFor(m.entry, p.backdrop) } : {}) });
@@ -239,16 +289,18 @@ export function createSources(settings, opts = {}) {
     return [m, splitKey(id).key];
   };
   /** A call on every server: what answered, in list order, and what failed. It throws the first failure only when nothing answered. */
-  const everywhere = async (call) => {
+  const everywhere = async (call, { toHousehold = false } = {}) => {
     if (!usable.length) throw noServer();
     const settled = await Promise.allSettled(usable.map((m) => call(m)));
     const ok = settled.map((r, i) => (r.status === 'fulfilled' ? [usable[i], r.value] : null)).filter(Boolean);
     const failed = settled.map((r, i) => (r.status === 'rejected' ? { server: nameOf(usable[i]), slot: members.indexOf(usable[i]), error: r.reason } : null)).filter(Boolean);
     if (!ok.length && failed.length) {
       // Every server failed: one server says its own error; several are all named, so no server is left out of the message.
-      if (failed.length === 1) throw failed[0].error;
+      if (failed.length === 1) throw toHousehold ? callBy(failed[0].error, members[failed[0].slot].source.label, failed[0].server) : failed[0].error;
       const first = failed[0].error;
-      throw new SourceError(failed.map((f) => named(members[f.slot], f.error)).join(' '), { kind: first.kind, ...(first.status ? { status: first.status } : {}) });
+      const sentences = failed.map((f) => named(members[f.slot], f.error));
+      // Servers that share a name would say one sentence twice: the household reads it once.
+      throw new SourceError((toHousehold ? [...new Set(sentences)] : sentences).join(' '), { kind: first.kind, ...(first.status ? { status: first.status } : {}) });
     }
     return { ok, failed };
   };
@@ -290,30 +342,27 @@ export function createSources(settings, opts = {}) {
     },
 
     async sessions() {
-      const { ok } = await everywhere((m) => m.source.sessions());
+      const { ok } = await everywhere((m) => m.source.sessions(), { toHousehold: true });
       return ok.map(([m, sessions]) => ({ server: usable.indexOf(m), sessions }));
     },
 
     async pool(request) {
       const [m, library] = route(request.libraryKey);
       const { genreTitles = [], genres = [], ...rest } = request;
-      try {
+      // The engine joins the failures of every server when all fail; each is worded with the server's own name (D165 4), the genre lookup's too (D179 1).
+      return told(m, async () => {
         let own = genres;
         if (genreTitles.length) {
           own = await ownGenres(m, library, genreTitles);
           if (!own.length) return []; // this server lists none of the genres: no title of its can match
         }
         return (await m.source.pool({ ...rest, libraryKey: library, genres: own })).map((p) => scoped(m, p));
-      } catch (error) {
-        // The engine joins the failures of every server when all fail; each is worded with the server's own name (D165 4), the genre lookup's too (D179 1). The error's own message is left as it was.
-        if (error && typeof error === 'object') error.serverMessage = named(m, error);
-        throw error;
-      }
+      });
     },
 
     async sourceItems({ kind, key }, options) {
       const [m, bare] = route(key);
-      const posters = await m.source.sourceItems({ kind, key: bare }, options);
+      const posters = await told(m, () => m.source.sourceItems({ kind, key: bare }, options));
       const out = posters.map((p) => scoped(m, p));
       if (posters.listed) out.listed = posters.listed.map((id) => keyOf(m, id));
       return out;
@@ -342,7 +391,7 @@ export function createSources(settings, opts = {}) {
     async item(id) {
       if (!owner(id)) throw new SourceError('That library item no longer exists.', { kind: 'http', status: 404 }); // its server is gone: the same answer as an id the server no longer holds
       const [m, bare] = route(id);
-      return { ...scoped(m, await m.source.item(bare)), ratingKey: id }; // the id as it was asked for, so a pin keeps comparing equal to the poster it names
+      return { ...scoped(m, await told(m, () => m.source.item(bare))), ratingKey: id }; // the id as it was asked for, so a pin keeps comparing equal to the poster it names
     },
 
     async items(ids) {

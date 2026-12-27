@@ -801,20 +801,21 @@ msCase('24 with every server down the empty card names each server once, as the 
   check('every server down: the card names Mock Plex and Mock Jellyfin once each, as the Settings line does');
 });
 
-msCase('25 with one server alone down the card keeps the adapter\'s own words', { settings: oneServer({ serverName: 'Mock Plex' }) }, async ({ page, app }) => {
+msCase('25 with one named server alone down the card calls it by its name', { settings: oneServer({ serverName: 'Mock Plex' }) }, async ({ page, app }) => {
   await page.route(`${plexUrl(app)}/**`, (route) => route.abort());
   await page.goto(app.url);
   await page.waitForFunction(() => !document.getElementById('empty').hidden && /reach/i.test(document.getElementById('empty-message').textContent), null, { timeout: 20000 });
-  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Plex \(network or CORS error\)\./, 'one server: the adapter\'s own words, as today');
-  check('one server down alone: the card keeps the adapter\'s own words');
+  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Mock Plex \(network or CORS error\)\./);
+  check('25 one named server down alone: the card says its name');
 });
 
-msCase('26 with one of two servers down and only its library chosen, the card keeps the adapter\'s own words, not the server\'s name (D165 4)', { settings: twoServers({ serverName: 'Mock Plex', libraryKey: '3', libraryKeys: ['3'], libraryNames: ['Kids Movies'] }) }, async ({ page, app }) => {
+msCase('26 with one of two servers down and only its library chosen, the card names the failing server and the pill both', { settings: twoServers({ serverName: 'Mock Plex', libraryKey: '3', libraryKeys: ['3'], libraryNames: ['Kids Movies'] }) }, async ({ page, app }) => {
   await page.route(`${plexUrl(app)}/**`, (route) => route.abort());
   await page.goto(app.url);
   await page.waitForFunction(() => !document.getElementById('empty').hidden && /reach/i.test(document.getElementById('empty-message').textContent), null, { timeout: 20000 });
-  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Plex \(network or CORS error\)\./, 'a single failing server keeps the error\'s own message');
-  check('one failing server among two: the card keeps the error\'s own words');
+  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Mock Plex \(network or CORS error\)\./);
+  assert.equal(pillNames(await pillText(page)), 'Mock Plex and Mock Jellyfin', 'the pill counts the server that answered too');
+  check('26 one failing server among two: the card names it, the pill both');
 });
 
 /** The empty card's text with the mock servers aborted (the Jellyfin one only when `jellyfinDown`), once the card says it could not reach them. */
@@ -939,26 +940,26 @@ const downPill = async (page, app) => {
   return pillText(page);
 };
 
-msCase('34 two servers that share a name: the pill and the limited card say the type labels, as 2.4.2 did (D183 1)', { settings: (app) => twoServers({ serverName: 'Den', servers: [jfEntry(app, { name: 'Den' })], maxContentRating: 'G' })(app) }, async ({ page, app }) => {
+msCase('34 two servers that share a name: the pill and the limited card say it once (D242 5)', { settings: (app) => twoServers({ serverName: 'Den', servers: [jfEntry(app, { name: 'Den' })], maxContentRating: 'G' })(app) }, async ({ page, app }) => {
   const card = await limitedCard(page, app);
-  assert.equal(card, 'No posters within the household limit are available while Plex and Jellyfin are unreachable.', 'one name is no name to tell the servers apart by');
-  assert.equal(pillNames(await pillText(page)), 'Plex and Jellyfin', 'the pill says the type labels');
-  check('two servers named Den: the pill and the limited card say "Plex and Jellyfin"');
+  assert.equal(card, 'No posters within the household limit are available while Den is unreachable.');
+  assert.equal(pillNames(await pillText(page)), 'Den', 'the pill says the shared name');
+  check('34 two servers named Den: the pill and the limited card say "Den", with "is"');
 });
 
-msCase('35 two servers of one type that share a name: the limited card says "is", one thing is named (D183 1)', { settings: (app) => twoServers({ serverName: 'Den', servers: [PLEX_TWO({ name: 'Den' })], maxContentRating: 'G', libraryKeys: ['3', `@${hex('8', 1)}/3`], libraryNames: ['Kids Movies', 'Kids Movies'] })(app) }, async ({ page, app }) => {
+msCase('35 two servers of one type that share a name: the limited card says "is", one thing is named (D242 5)', { settings: (app) => twoServers({ serverName: 'Den', servers: [PLEX_TWO({ name: 'Den' })], maxContentRating: 'G', libraryKeys: ['3', `@${hex('8', 1)}/3`], libraryNames: ['Kids Movies', 'Kids Movies'] })(app) }, async ({ page, app }) => {
   const card = await limitedCard(page, app);
-  assert.equal(card, 'No posters within the household limit are available while Plex is unreachable.', 'one phrase, so "is"');
-  assert.equal(pillNames(await pillText(page)), 'Plex', 'the pill says the one type label');
-  check('two Plex servers named Den: "Plex is unreachable"');
+  assert.equal(card, 'No posters within the household limit are available while Den is unreachable.', 'one phrase, so "is"');
+  assert.equal(pillNames(await pillText(page)), 'Den', 'the pill says the one name');
+  check('35 two Plex servers named Den: "Den is unreachable"');
 });
 
-msCase('36 one server named Den, down: the pill says its type, as 2.4.2 did (D183 1)', { settings: oneServer({ serverName: 'Den' }) }, async ({ page, app }) => {
+msCase('36 one server named Den, down: the pill and the card say Den (D242 5)', { settings: oneServer({ serverName: 'Den' }) }, async ({ page, app }) => {
   await page.route(`${plexUrl(app)}/**`, (route) => route.abort());
   await page.goto(app.url);
-  assert.equal(pillNames(await pillText(page)), 'Plex', 'the pill says Plex, not Den');
-  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Plex /, 'and so does the card');
-  check('one server named Den, down: the pill and the card say Plex');
+  assert.equal(pillNames(await pillText(page)), 'Den');
+  assert.match((await page.textContent('#empty-message')).trim(), /^Could not reach Den /, 'and so does the card');
+  check('36 one server named Den, down: the pill and the card say Den');
 });
 
 msCase('37 one server, unnamed, down: the pill says Plex', { settings: oneServer() }, async ({ page, app }) => {
@@ -978,6 +979,74 @@ msCase('38 a named server and an unnamed Jellyfin: the pill says "Den and Jellyf
 msCase('39 three servers, two sharing a name: the pill says the shared name once', { settings: (app) => twoServers({ serverName: 'Den', servers: [jfEntry(app, { name: 'Den' }), PLEX_TWO({ name: 'Attic' })] })(app) }, async ({ page, app }) => {
   assert.equal(pillNames(await downPill(page, app)), 'Den and Attic');
   check('Den, Den and Attic, down: the pill says "Den and Attic"');
+});
+
+// ---------- a server with a name is called by it wherever a failure is told (D242 5) ----------
+
+/** The empty card's text once it matches `pattern` (its source). */
+const cardText = async (page, pattern = 'reach') => {
+  await page.waitForFunction((p) => !document.getElementById('empty').hidden && new RegExp(p, 'i').test(document.getElementById('empty-message').textContent), pattern, { timeout: 20000 });
+  return (await page.textContent('#empty-message')).trim();
+};
+
+msCase('40 two servers named Den, now playing on, both down: the card says it once', { settings: (app) => twoServers({ serverName: 'Den', servers: [jfEntry(app, { name: 'Den' })], showNowPlaying: true })(app) }, async ({ page, app }) => {
+  await bothDown(page, app);
+  await page.goto(app.url);
+  const card = await cardText(page);
+  assert.equal(times(card, 'Could not reach Den'), 1, `the card says it once: ${card}`);
+  check('40 two servers named Den with now playing on: the card says "Could not reach Den" once');
+});
+
+msCase('41 one server named Den that refuses the sign-in: the card names it and there is no pill', { settings: oneServer({ serverName: 'Den' }) }, async ({ page, app }) => {
+  await page.route(`${plexUrl(app)}/**`, (route) => route.fulfill({ status: 401, headers: { 'access-control-allow-origin': '*' }, body: '' }));
+  await page.goto(app.url);
+  const card = await cardText(page, 'rejected');
+  assert.ok(card.startsWith('Den rejected the token (unauthorised).'), card);
+  assert.ok(!/Can't reach/.test(await page.textContent('#status')), 'an answer is not an outage: no pill');
+  check('41 a refused sign-in: "Den rejected the token", with no pill');
+});
+
+msCase('42 TMDB with an old server name still stored, down: it is called TMDB', { settings: { serverType: 'tmdb', tmdbKey: 'k'.repeat(32), serverName: 'Den', libraryKey: 'movie/popular', libraryKeys: ['movie/popular'], rotateSeconds: 3600, showNowPlaying: false } }, async ({ page, app }) => {
+  await page.route(/^https:\/\/(api\.themoviedb|image\.tmdb)\.org\//, (route) => route.abort());
+  await page.goto(app.url);
+  const card = await cardText(page);
+  const pill = await pillText(page);
+  assert.ok(/TMDB/.test(card) && !/Den/.test(card), card);
+  assert.equal(pillNames(pill), 'TMDB', pill);
+  check('42 TMDB with a stored server name, down: "TMDB" in the card and the pill');
+});
+
+msCase('43 Den, Den and Attic all down, Attic\'s library chosen first: each is named once, in the stored order, now playing on and off', {
+  settings: (app) => twoServers({ serverName: 'Den', servers: [jfEntry(app, { name: 'Den' }), PLEX_TWO({ name: 'Attic' })], showNowPlaying: true, libraryKey: `@${hex('8', 1)}/3`, libraryKeys: [`@${hex('8', 1)}/3`, '3', `@${JF_ID}/${JF_MOVIES}`], libraryNames: ['Kids Movies', 'Kids Movies', 'Movies'] })(app),
+}, async ({ page, app }) => {
+  await bothDown(page, app);
+  await page.goto(app.url);
+  for (const playing of [true, false]) {
+    if (!playing) {
+      await page.evaluate(() => localStorage.setItem('plexPoster.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('plexPoster.settings')), showNowPlaying: false })));
+      await page.reload();
+    }
+    const card = await cardText(page);
+    assert.equal((await stored(page)).showNowPlaying, playing);
+    assert.equal(times(card, 'Could not reach Den'), 1, `now playing ${playing}: Den once: ${card}`);
+    assert.equal(times(card, 'Could not reach Attic'), 1, `now playing ${playing}: Attic once: ${card}`);
+    assert.ok(card.indexOf('Could not reach Den') < card.indexOf('Could not reach Attic'), `now playing ${playing}: the stored order: ${card}`);
+    assert.equal(pillNames(await pillText(page)), 'Den and Attic');
+  }
+  check('43 Den, Den and Attic down: Den then Attic, once each, with now playing on and off');
+});
+
+msCase('44 two servers named Den, one down and one with no posters: Den once, no type name', {
+  settings: (app) => twoServers({ serverName: 'Den', genres: [{ key: '99', title: 'Zzz Not A Genre' }], servers: [jfEntry(app, { name: 'Den' })] })(app),
+}, async ({ page, app }) => {
+  await page.route(`${plexUrl(app)}/**`, (route) => route.abort());
+  await page.goto(app.url);
+  const card = await cardText(page);
+  const pill = await pillText(page);
+  assert.equal(times(card, 'Could not reach Den'), 1, card);
+  assert.equal(pillNames(pill), 'Den', pill);
+  for (const text of [card, pill]) assert.ok(!/Plex|Jellyfin/.test(text), `no type name: ${text}`);
+  check('44 one Den down, the other empty: "Den" once in the card and the pill');
 });
 
 // ---------- run ----------

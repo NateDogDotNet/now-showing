@@ -2065,6 +2065,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
       syncDependent();
       onPreview(read());
     },
+    confirm: () => requestPin('open Settings'), // the saved PIN, every time, before the sheet comes back (D242 6)
     onDone: resumeSheet,
   });
 
@@ -2264,7 +2265,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   });
   $('tmdb-key-toggle').addEventListener('click', async () => {
     if (field('tmdbKey').type === 'password') {
-      if (!(await requestPin()) || !dialog.open) return; // showing the key needs the PIN, as showing the token does; hiding it does not
+      if (!(await requestPin('show the TMDB key')) || !dialog.open) return; // showing the key needs the PIN, as showing the token does; hiding it does not
       setKeyShown(true);
     } else {
       setKeyShown(false);
@@ -2272,7 +2273,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   });
   $('token-toggle').addEventListener('click', async () => {
     if (field('plexToken').type === 'password') {
-      if (!(await requestPin()) || !dialog.open) return; // showing the token needs the PIN; hiding it does not
+      if (!(await requestPin('show the token')) || !dialog.open) return; // showing the token needs the PIN; hiding it does not
       setTokenShown(true);
     } else {
       setTokenShown(false);
@@ -2281,7 +2282,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
 
   // The Allowed devices list opens behind the PIN (D186 4): one prompt, then it can be read and changed until the sheet closes. No PIN set, no prompt.
   $('players-open').addEventListener('click', async () => {
-    if (!(await requestPin()) || !dialog.open) return;
+    if (!(await requestPin('show the allowed devices')) || !dialog.open) return;
     openPlayers();
   });
   // A tick allows a listed player, and clears the allowance; both are sheet changes, stored by Save and undone by Cancel (D186 5).
@@ -2332,7 +2333,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
 
   $('export-btn').addEventListener('click', async () => {
     const includeSecrets = $('export-secrets').checked;
-    if (includeSecrets && !(await requestPin())) return; // the file would carry the token
+    if (includeSecrets && !(await requestPin('export the token'))) return; // the file would carry the token
     downloadJson('plex-poster-settings.json', toExport(read(), { includeSecrets }));
     if (includeSecrets) toast(`Exported with your ${flow().label} token — keep that file private.`);
   });
@@ -2342,7 +2343,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!(await requestPin())) return; // the gate sits on the file arriving, not on the button, so a scripted change event is gated too
+    if (!(await requestPin('import settings'))) return; // the gate sits on the file arriving, not on the button, so a scripted change event is gated too
     try {
       const text = await file.text();
       const from = formType();
@@ -2380,7 +2381,7 @@ export function createSettingsUI({ getSettings, clientId, version = '', log, onP
   });
 
   $('reset-btn').addEventListener('click', async () => {
-    if (!(await requestPin())) return;
+    if (!(await requestPin('reset everything'))) return;
     if (!confirm(`Reset all settings, including your ${flow().label} token, and clear cached posters?`)) return;
     original = null;
     closeSheet();
